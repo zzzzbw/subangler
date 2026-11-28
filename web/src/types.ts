@@ -76,6 +76,7 @@ export interface Decision {
   id: number
   step: string
   provider: string | null
+  language: string | null
   score: number | null
   reason: string | null
   candidates: unknown

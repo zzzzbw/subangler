@@ -51,15 +51,14 @@ def _missing_lang_condition(lang: str):
     return and_(~_has_subtitle_lang(lang), ~_has_embedded_lang(lang))
 
 
-def _status_condition(status: str | None, languages: list[str] | None = None):
+def _status_condition(status: str | None):
     if not status:
         return None
     if status == "missing_zh":
         return _missing_lang_condition("zh")
     if status == "missing_any":
-        # 缺字幕 = 缺任一配置语言（首页统计下钻用）。
-        langs = languages or ["zh", "en"]
-        return or_(*(_missing_lang_condition(lang) for lang in langs))
+        # 系统固定为单中文：缺字幕即缺中文字幕，与首页覆盖率/缺失字幕卡片一致。
+        return _missing_lang_condition("zh")
     group = _STATUS_GROUPS.get(status)
     if group:
         return Video.status.in_(group)
@@ -84,11 +83,10 @@ def list_videos(
     ctx = _ctx()
     keyword = (q or "").strip()
     size = limit or page_size
-    languages = list(ctx.config_store.get("general.languages") or ["zh", "en"])
     conditions = []
     if library_id:
         conditions.append(Video.library_id == library_id)
-    status_cond = _status_condition(status, languages)
+    status_cond = _status_condition(status)
     if status_cond is not None:
         conditions.append(status_cond)
     if keyword:

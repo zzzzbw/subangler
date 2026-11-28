@@ -11,7 +11,8 @@ const PAGE_SIZES = [10, 20, 50, 100]
 export default function Candidates({ push }: { push: ToastPush }) {
   const [params, setParams] = useSearchParams()
   const videoFilter = params.get('video') || ''
-  const langFilter = params.get('lang') || ''
+  // 系统固定为单中文：候选筛选始终按中文，忽略 URL 上残留的语言参数。
+  const langFilter = 'zh'
   const qParam = params.get('q') || ''
   const page = Math.max(1, Number(params.get('page')) || 1)
   const pageSize = PAGE_SIZES.includes(Number(params.get('size'))) ? Number(params.get('size')) : 20
@@ -25,7 +26,6 @@ export default function Candidates({ push }: { push: ToastPush }) {
   const [busyId, setBusyId] = useState<number | null>(null)
   const uploadRef = useRef<HTMLInputElement>(null)
   const [uploadVideo, setUploadVideo] = useState<number | null>(null)
-  const [uploadLang, setUploadLang] = useState('zh')
 
   // 搜索框本地值 + 防抖写回 URL。
   const [searchInput, setSearchInput] = useState(qParam)
@@ -66,7 +66,8 @@ export default function Candidates({ push }: { push: ToastPush }) {
       ])
       setCandidates(cRes.items)
       setTotal(cRes.total); setGroups(cRes.groups); setPages(cRes.pages)
-      setVideos(vRes.items); setError('')
+      setVideos(vRes.items)
+      setError('')
     } catch (e) { setError((e as Error).message) }
   }, [videoFilter, langFilter, qParam, page, pageSize])
   useEffect(() => { load() }, [load])
@@ -102,7 +103,7 @@ export default function Candidates({ push }: { push: ToastPush }) {
     if (!uploadVideo) { push('请先选择剧集', 'error'); return }
     const form = new FormData()
     form.append('video_id', String(uploadVideo))
-    form.append('language', uploadLang)
+    form.append('language', 'zh')
     form.append('file', file)
     try {
       const r = await api.upload<{ path: string }>('/api/candidates/upload-install', form)
@@ -136,9 +137,6 @@ export default function Candidates({ push }: { push: ToastPush }) {
             <option value="">选择剧集以上传</option>
             {videos.map((v) => <option key={v.id} value={v.id}>{v.title || v.path.split(/[\\/]/).pop()} {v.episode ? `E${v.episode}` : ''}</option>)}
           </select>
-          <select className="select" value={uploadLang} onChange={(e) => setUploadLang(e.target.value)}>
-            <option value="zh">简体中文</option><option value="en">英文</option>
-          </select>
           <input ref={uploadRef} type="file" accept=".srt,.ass,.ssa,.vtt,.sub" hidden
             onChange={(e) => { const f = e.target.files?.[0]; if (f) onUploadFile(f); e.target.value = '' }} />
           <button className="btn" onClick={() => {
@@ -153,9 +151,6 @@ export default function Candidates({ push }: { push: ToastPush }) {
           <select className="select" value={videoFilter} onChange={(e) => updateParam('video', e.target.value)}>
             <option value="">全部剧集</option>
             {videos.map((v) => <option key={v.id} value={v.id}>{v.title || v.path.split(/[\\/]/).pop()} {v.episode ? `E${v.episode}` : ''}</option>)}
-          </select>
-          <select className="select" value={langFilter} onChange={(e) => updateParam('lang', e.target.value)}>
-            <option value="">全部语言</option><option value="zh">简体中文</option><option value="en">英文</option>
           </select>
           <input className="search-input" type="search" placeholder="搜索剧名、发布名或来源…" value={searchInput}
             onChange={(e) => setSearchInput(e.target.value)} />

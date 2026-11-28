@@ -35,7 +35,8 @@ def create_download(payload: DownloadRequest) -> dict:
     if not payload.video_ids:
         raise HTTPException(status_code=400, detail="video_ids 不能为空")
     ctx = _ctx()
-    body = {"video_ids": payload.video_ids, "languages": payload.languages}
+    # 系统固定为单中文：无论调用方传什么语言都收敛为中文。
+    body = {"video_ids": payload.video_ids, "languages": ["zh"]}
     job = Job(type="download_batch", payload_json=json.dumps(body), state="PENDING")
     with ctx.SessionLocal() as session:
         session.add(job)
@@ -80,7 +81,8 @@ def get_job(job_id: int) -> dict:
 def _decision_dict(r: DecisionLog) -> dict:
     return {
         "id": r.id,
-        "step": r.step, "provider": r.provider, "score": r.score, "reason": r.reason,
+        "step": r.step, "provider": r.provider, "language": r.language,
+        "score": r.score, "reason": r.reason,
         "candidates": json.loads(r.candidate_json) if r.candidate_json else None,
         "latency_ms": r.latency_ms,
         "created_at": r.created_at.isoformat() if r.created_at else None,

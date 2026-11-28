@@ -7,7 +7,7 @@
 M2 增强：
  - 统一候选结构 Candidate，原生 Subliminal Provider 与自建 Provider（ASSRT/SubDL/Zimuku）
    走同一套评分/阈值/下载分派。
- - 按语言路由 Provider（中文优先中文源，英文优先英文源），中英独立回退。
+ - 按语言路由 Provider；系统固定为单中文，仅处理中文字幕轮次。
  - 阈值不达标的候选带出到 candidate_records，供上层入库做人工挑选。
  - 构造签名保持向后兼容：custom_providers 默认空，M1 行为不变。
 """
@@ -54,7 +54,8 @@ class DownloadOutcome:
 
 @dataclass
 class OrchestratorConfig:
-    languages: list[str] = field(default_factory=lambda: ["zh", "en"])
+    # 系统固定为单中文；测试可直接构造其他语言做算法验证，但生产路径始终为 ["zh"]。
+    languages: list[str] = field(default_factory=lambda: ["zh"])
     min_score: int = 60
     providers: list[str] = field(default_factory=list)
     skip_existing: bool = True
@@ -142,7 +143,7 @@ class DownloadOrchestrator:
         return result
 
     def download_video(self, path: str) -> list[DownloadOutcome]:
-        """对单个视频下载所有配置语言；每种语言独立回退。"""
+        """对单个视频下载配置语言；系统固定为单中文时只有中文轮次。"""
         videos = self.kernel.scan(Path(path).parent)
         target = next((v for v in videos if video_path(v) == path), None)
         if target is None:

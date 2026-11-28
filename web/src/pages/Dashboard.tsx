@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api } from '../api'
-import type { Video, ProviderItem, HealthReport, ConfigItem } from '../types'
-import { Badge, Card, Dot, Empty, ErrorBox, Spinner, hasLanguage, humanizeReason, langLabel, usePolling, useToasts } from '../components/ui'
+import type { Video, ProviderItem, HealthReport } from '../types'
+import { Badge, Card, Dot, Empty, ErrorBox, Spinner, hasLanguage, humanizeReason, usePolling, useToasts } from '../components/ui'
 
 type ToastPush = ReturnType<typeof useToasts>['push']
 
@@ -10,23 +10,19 @@ export default function Dashboard({ push }: { push: ToastPush }) {
   const [videos, setVideos] = useState<Video[] | null>(null)
   const [providers, setProviders] = useState<ProviderItem[]>([])
   const [health, setHealth] = useState<HealthReport | null>(null)
-  const [languages, setLanguages] = useState<string[]>(['zh', 'en'])
   const [error, setError] = useState('')
   const [triggerBusy, setTriggerBusy] = useState(false)
 
   const load = useCallback(async () => {
     try {
-      const [vRes, pRes, hRes, cRes] = await Promise.all([
+      const [vRes, pRes, hRes] = await Promise.all([
         api.get<{ items: Video[] }>('/api/videos?limit=1000'),
         api.get<{ items: ProviderItem[] }>('/api/providers'),
         api.get<HealthReport>('/api/health'),
-        api.get<{ items: ConfigItem[] }>('/api/config'),
       ])
       setVideos(vRes.items)
       setProviders(pRes.items)
       setHealth(hRes)
-      const langItem = cRes.items.find((i) => i.key === 'general.languages')
-      if (Array.isArray(langItem?.value)) setLanguages(langItem.value as string[])
       setError('')
     } catch (e) { setError((e as Error).message) }
   }, [])
@@ -36,18 +32,11 @@ export default function Dashboard({ push }: { push: ToastPush }) {
 
   if (videos === null) return error ? <ErrorBox message={error} onRetry={load} /> : <Spinner />
 
-  // 统一口径：外挂字幕文件或内嵌字幕轨任一命中即视为已有该语言。
-  // 缺失中文 = 既无中文外挂字幕、也无中文内嵌轨；覆盖率 = 至少有一种配置语言字幕；语言缺口按语言统计。
+  // 系统固定为单中文：外挂字幕文件或内嵌字幕轨任一命中即视为已有中文字幕。
   const missingZh = videos.filter((v) => !hasLanguage(v, 'zh'))
   // 字幕异常 = 自动下载彻底失败的剧集（needs_attention / failed），由下载任务回写状态。
   const abnormal = videos.filter((v) => v.status === 'needs_attention' || v.status === 'failed')
-  const hasSub = videos.filter((v) => languages.some((lang) => hasLanguage(v, lang)))
-  const byLang: Record<string, number> = {}
-  for (const v of videos) {
-    for (const lang of languages) {
-      if (!hasLanguage(v, lang)) byLang[lang] = (byLang[lang] || 0) + 1
-    }
-  }
+  const hasSub = videos.filter((v) => hasLanguage(v, 'zh'))
   const coverage = videos.length ? Math.round((hasSub.length / videos.length) * 100) : 0
   const enabledProviders = providers.filter((p) => p.enabled)
   const brokenProviders = providers.filter((p) => p.state === 'BROKEN' || p.state === 'THROTTLED')
@@ -79,27 +68,13 @@ export default function Dashboard({ push }: { push: ToastPush }) {
       </div>
 
       <div className="stat-grid">
-        <StatCard label="视频总数" value={videos.length} tone="accent" sub={`${hasSub.length} 集已有字幕`} />
+        <StatCard label="视频总数" value={videos.length} tone="accent" sub={`${hasSub.length} 集已有中文字幕`} />
         <StatCard label="缺失中文字幕" value={missingZh.length} tone={missingZh.length ? 'warn' : 'ok'} sub="无中文外挂或内嵌字幕" to="/videos?status=missing_zh" />
-        <StatCard label="覆盖率" value={`${coverage}%`} tone={coverage >= 80 ? 'ok' : 'warn'} sub="至少有一种配置语言字幕" />
+        <StatCard label="覆盖率" value={`${coverage}%`} tone={coverage >= 80 ? 'ok' : 'warn'} sub="有中文字幕的剧集占比" />
         <StatCard label="可用字幕源" value={`${enabledProviders.length}/${providers.length}`} tone={enabledProviders.length ? 'ok' : 'error'} sub={`${brokenProviders.length} 个异常`} to="/providers" />
       </div>
 
-      <div className="grid-2">
-        <Card title="语言缺口" subtitle="按语言统计缺字幕的剧集数" actions={<Link className="link" to="/videos">查看剧集 →</Link>}>
-          {languages.length === 0 ? <Empty text="未配置语言" hint="前往设置添加" /> : (
-            <div className="lang-gaps">
-              {languages.map((lang) => (
-                <div key={lang} className="lang-gap-row">
-                  <span className="lang-name">{langLabel(lang)}</span>
-                  <div className="bar"><div className="bar-fill" style={{ width: `${videos.length ? ((byLang[lang] || 0) / videos.length) * 100 : 0}%` }} /></div>
-                  <span className="lang-count">{byLang[lang] || 0} 缺</span>
-                </div>
-              ))}
-            </div>
-          )}
-        </Card>
-
+      <div className="grid-1">
         <Card title="系统自检" subtitle="依赖、权限与网络连通性" actions={<Link className="link" to="/settings">查看配置 →</Link>}>
           {!health ? <Spinner /> : (
             <>

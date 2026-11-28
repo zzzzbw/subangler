@@ -26,6 +26,7 @@ from sqlalchemy import (
     String,
     Text,
     create_engine,
+    delete,
     event,
     func,
     select,
@@ -121,14 +122,14 @@ def normalize_flaresolverr_url(raw: str | None) -> str:
 
 # 默认配置注册表：所有页面可配置项都在这里声明
 DEFAULTS: dict[str, ConfigEntry] = {
-    "general.languages": ConfigEntry("general.languages", "json", False, ["zh", "en"], "默认下载语言"),
+    # 系统固定为单中文：不再提供「默认下载语言」「仅用中文」等语言选择项。
     "general.download_concurrency": ConfigEntry("general.download_concurrency", "int", False, 2, "并发下载数"),
     "general.search_mode": ConfigEntry("general.search_mode", "str", False, "parallel", "并行/串行搜索"),
     "general.log_level": ConfigEntry("general.log_level", "str", False, "INFO", "日志级别"),
     # 媒体库的扫描配置已迁移到每个媒体库自身（media_library 表），不再作为全局项。
     "providers.enabled": ConfigEntry("providers.enabled", "json", False, ["opensubtitlescom", "subdl", "assrt"], "启用的字幕源"),
     "providers.priority": ConfigEntry("providers.priority", "json", False, [], "Provider 优先级"),
-    "providers.language_order": ConfigEntry("providers.language_order", "json", False, {"zh": ["assrt", "zimuku", "opensubtitles"], "en": ["subdl", "opensubtitles_com", "gestdown"]}, "按语言路由的 Provider 顺序"),
+    "providers.language_order": ConfigEntry("providers.language_order", "json", False, {"zh": ["assrt", "zimuku", "opensubtitles"]}, "中文字幕源顺序（单中文）"),
     "providers.min_score": ConfigEntry("providers.min_score", "int", False, 60, "最低接受评分"),
     "providers.timeout_seconds": ConfigEntry("providers.timeout_seconds", "int", False, 20, "请求超时"),
     "providers.rate_limit": ConfigEntry("providers.rate_limit", "json", False, {}, "各源限速"),
@@ -144,7 +145,6 @@ DEFAULTS: dict[str, ConfigEntry] = {
     "providers.zimuku_base_url": ConfigEntry("providers.zimuku_base_url", "str", False, "https://zimuku.org", "Zimuku 站点地址（域名漂移时可改）"),
     "providers.flaresolverr_url": ConfigEntry("providers.flaresolverr_url", "str", False, "", "FlareSolverr 地址（可选，应对 JS 挑战）"),
     "output.naming": ConfigEntry("output.naming", "str", False, "{video}.{lang}.{ext}", "字幕命名规则"),
-    "output.merge_bilingual": ConfigEntry("output.merge_bilingual", "bool", False, False, "双语合并为单文件"),
     "output.skip_existing": ConfigEntry("output.skip_existing", "bool", False, True, "已有字幕则跳过"),
     "security.session_hours": ConfigEntry("security.session_hours", "int", False, 168, "会话有效期（小时）"),
     "security.allow_registration": ConfigEntry("security.allow_registration", "bool", False, False, "允许注册"),
@@ -215,6 +215,9 @@ class ConfigStore:
             raise ConfigError("凭证解密失败，密钥可能已更换") from exc
 
     # ---------- 引导 ----------
+    # 单中文收敛后废弃的旧配置项：升级时从库中清除，避免旧值继续影响逻辑。
+    _RETIRED_KEYS = ("general.languages", "general.chinese_only", "output.merge_bilingual")
+
     def _bootstrap_defaults(self) -> None:
         with self._Session() as session:
             for entry in DEFAULTS.values():
@@ -230,6 +233,8 @@ class ConfigStore:
                         sensitive=entry.sensitive,
                     )
                 )
+            # 清理历史遗留的多语言配置行（幂等，重复启动无害）。
+            session.execute(delete(AppConfig).where(AppConfig.key.in_(self._RETIRED_KEYS)))
             session.commit()
 
     def _bootstrap_env(self) -> None:

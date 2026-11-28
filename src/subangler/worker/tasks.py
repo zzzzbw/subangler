@@ -56,12 +56,14 @@ class TaskContext:
     def orchestrator(self, progress: ProgressCB | None = None, job_id: int | None = None) -> DownloadOrchestrator:
         store = self.config_store
         enabled = list(store.get("providers.enabled") or [])
+        # 系统固定为单中文：只跑中文轮，不请求英文、不产生英文字幕与英文日志。
+        # 历史英文字幕文件保留不动，状态仍按"有字幕"处理。
         cfg = OrchestratorConfig(
-            languages=list(store.get("general.languages") or ["zh", "en"]),
+            languages=["zh"],
             min_score=int(store.get("providers.min_score") or 60),
             providers=enabled,
             skip_existing=bool(store.get("output.skip_existing")),
-            single_file=bool(store.get("output.merge_bilingual")),
+            single_file=False,
             rate_limits=dict(store.get("providers.rate_limit") or {}),
             provider_endpoints=dict(store.get("providers.endpoints") or {}),
             language_provider_order=dict(store.get("providers.language_order") or {}),
@@ -88,6 +90,7 @@ class TaskContext:
                     video_id=record.get("video_id"),
                     step=str(record.get("step", "")),
                     provider=record.get("provider"),
+                    language=record.get("lang"),
                     candidate_json=json.dumps(candidates, ensure_ascii=False) if candidates else None,
                     score=record.get("score") or record.get("best"),
                     reason=record.get("reason") or record.get("error"),
@@ -223,8 +226,8 @@ def run_scan_library(ctx: TaskContext, library_id: int, job_id: int | None = Non
 def run_download_batch(ctx: TaskContext, video_ids: list[int], languages: list[str] | None = None,
                        job_id: int | None = None, progress: ProgressCB | None = None) -> dict[str, Any]:
     orch = ctx.orchestrator(progress, job_id=job_id)
-    if languages:
-        orch.config.languages = languages
+    # 系统固定为单中文：忽略调用方传入的语言列表，始终只下载中文。
+    orch.config.languages = ["zh"]
 
     outcomes: list[DownloadOutcome] = []
     with ctx.SessionLocal() as session:
@@ -302,7 +305,15 @@ def run_download_batch(ctx: TaskContext, video_ids: list[int], languages: list[s
             if got_subtitle:
                 session.execute(update(Video).where(Video.id == video.id).values(status="has_subtitle"))
             elif has_error:
-                session.execute(update(Video).where(Video.id == video.id).values(status="needs_attention"))
+                # 单中文下，已有任意字幕（含历史英文字幕 / 内嵌轨）仍算有字幕，
+                # 不因中文轮失败而降级为字幕异常。
+                already_has = session.execute(
+                    select(Subtitle.id).where(Subtitle.video_id == video.id).limit(1)
+                ).first()
+                row = session.get(Video, video.id)
+                embedded = bool(row and (row.embedded_langs or "").strip())
+                if not (already_has or embedded):
+                    session.execute(update(Video).where(Video.id == video.id).values(status="needs_attention"))
             session.commit()
 
     downloaded = sum(o.status == "downloaded" for o in outcomes)

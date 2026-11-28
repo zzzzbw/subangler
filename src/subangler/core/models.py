@@ -107,6 +107,7 @@ class DecisionLog(Base):
     video_id = Column(Integer, ForeignKey("video.id"), nullable=True, index=True)
     step = Column(String(64), nullable=False)
     provider = Column(String(64), nullable=True)
+    language = Column(String(16), nullable=True)  # 决策所属语言轮次（zh/en），避免前端靠顺序猜测
     candidate_json = Column(Text, nullable=True)
     score = Column(Integer, nullable=True)
     reason = Column(Text, nullable=True)
@@ -164,9 +165,16 @@ def ensure_schema(engine) -> None:
                 "ALTER TABLE media_library ADD COLUMN exclude_patterns TEXT NOT NULL DEFAULT '[]'"
             ))
 
+    # 决策日志补 language 列：历史行保持 NULL，前端仍按候选/顺序推断；新行落真实语言。
+    tables = set(inspector.get_table_names())
+    if "decision_log" in tables:
+        log_columns = {c["name"] for c in inspector.get_columns("decision_log")}
+        if "language" not in log_columns:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE decision_log ADD COLUMN language VARCHAR(16)"))
+
     # 历史数据：旧版把「内嵌字幕轨」也标成 has_subtitle，与外挂字幕语义混用。
     # 将「仅内嵌、无外挂字幕文件记录」的视频改为 embedded_subtitle；幂等，可每次启动执行。
-    tables = set(inspector.get_table_names())
     if "video" in tables and "subtitle" in tables:
         with engine.begin() as conn:
             conn.execute(text(

@@ -19,7 +19,6 @@ export default function Videos({ push }: { push: ToastPush }) {
   const [error, setError] = useState('')
   const [selected, setSelected] = useState<Set<number>>(new Set())
   const [downloading, setDownloading] = useState(false)
-  const [langs, setLangs] = useState<string[]>(['zh', 'en'])
 
   const status = (params.get('status') as StatusFilter) || 'all'
   const libraryId = params.get('library') || ''
@@ -61,14 +60,11 @@ export default function Videos({ push }: { push: ToastPush }) {
       if (libraryId) query.set('library_id', libraryId)
       if (status !== 'all') query.set('status', status)
       if (qParam) query.set('q', qParam)
-      const [vRes, lRes, cRes] = await Promise.all([
+      const [vRes, lRes] = await Promise.all([
         api.get<{ items: Video[]; total: number; pages: number }>(`/api/videos?${query}`),
         api.get<{ items: Library[] }>('/api/libraries'),
-        api.get<{ items: { key: string; value: unknown }[] }>('/api/config'),
       ])
       setVideos(vRes.items); setTotal(vRes.total); setPages(vRes.pages); setLibs(lRes.items)
-      const li = cRes.items.find((i) => i.key === 'general.languages')
-      if (Array.isArray(li?.value)) setLangs(li.value as string[])
       setError('')
     } catch (e) { setError((e as Error).message) }
   }, [libraryId, status, qParam, page, pageSize])
@@ -104,6 +100,8 @@ export default function Videos({ push }: { push: ToastPush }) {
   const pageIds = videos.map((v) => v.id)
   const allPageSelected = pageIds.length > 0 && pageIds.every((id) => selected.has(id))
   const focusOnPage = focusVideo != null && pageIds.includes(focusVideo)
+  // 系统固定为单中文：筛选与下载按钮口径同步收敛为中文。
+  const shownLangs = ['zh']
 
   return (
     <div className="page">
@@ -120,7 +118,7 @@ export default function Videos({ push }: { push: ToastPush }) {
       <Card>
         <div className="filter-bar">
           <div className="segmented">
-            {([['all', '全部'], ['missing_zh', '缺失中文'], ['has_subtitle', '已有字幕'], ['embedded', '内嵌已有'], ['external', '外挂已有'], ['needs_attention', '字幕异常']] as [StatusFilter, string][]).map(([key, label]) => (
+            {([['all', '全部'], ['missing_zh', '缺失字幕'], ['has_subtitle', '已有字幕'], ['embedded', '内嵌已有'], ['external', '外挂已有'], ['needs_attention', '字幕异常']] as [StatusFilter, string][]).map(([key, label]) => (
               <button key={key} className={status === key ? 'active' : ''}
                 onClick={() => updateParam('status', key === 'all' ? '' : key)}>{label}</button>
             ))}
@@ -156,7 +154,7 @@ export default function Videos({ push }: { push: ToastPush }) {
               <span className="col-actions">操作</span>
             </div>
             {videos.map((v) => (
-              <VideoRow key={v.id} video={v} langs={langs} selected={selected.has(v.id)}
+              <VideoRow key={v.id} video={v} langs={shownLangs} selected={selected.has(v.id)}
                 focused={focusVideo === v.id} onToggle={() => toggle(v.id)} push={push} onChanged={load} />
             ))}
           </div>
@@ -209,7 +207,6 @@ function VideoRow({ video, langs, selected, focused, onToggle, push, onChanged }
   // 内嵌轨（MediaInfo 探测）与外挂字幕文件是两回事：外挂优先展示，内嵌单独标注。
   const embeddedLangs = (video.embedded_langs || '').split(',').map((s) => s.trim()).filter(Boolean)
   const hasEmbedded = (l: string) => embeddedLangs.some((e) => langMatches(e, l))
-  const extraEmbedded = embeddedLangs.filter((e) => !langs.some((l) => langMatches(e, l)))
   const statusTone = video.status === 'has_subtitle' ? 'ok'
     : video.status === 'embedded_subtitle' ? 'ok'
       : video.status === 'needs_attention' || video.status === 'failed' ? 'error'
@@ -233,11 +230,6 @@ function VideoRow({ video, langs, selected, focused, onToggle, push, onChanged }
           if (hasEmbedded(l)) return <Badge key={l} tone="muted" title="视频内嵌字幕轨，非外挂字幕文件">{langLabel(l)}·内嵌</Badge>
           return <Badge key={l} tone="empty">{langLabel(l)}·缺</Badge>
         })}
-        {extraEmbedded.length > 0 && (
-          <Badge tone="muted" title={extraEmbedded.map(langLabel).join('、')}>
-            内嵌其他 +{extraEmbedded.length}
-          </Badge>
-        )}
       </span>
       <span className="col-actions">
         {(missingLangs.length > 0 || isMissing(video)) && (

@@ -121,7 +121,7 @@ export default function Jobs({ push }: { push: ToastPush }) {
       if (!episodeGroups.has(key)) episodeGroups.set(key, { videoPath: key, results: [], logs: [], logsAssigned: false })
       const group = episodeGroups.get(key)!
       group.results.push(d)
-      // 同一集可能有中文/英文两条 download_result，日志只在第一条时归集一次。
+      // 单中文下一集通常只有一条 download_result，日志归集一次即可。
       if (!group.logsAssigned) {
         group.logs = annotateDecisionRows(pending)
         group.logsAssigned = true
@@ -337,29 +337,18 @@ function expandCandidates(d: Decision): ScoreItem[] {
   return sorted.map((it) => ({ ...it, winner: it.score === top }))
 }
 
-// 给决策行补语言与候选明细。一集通常先中文后英文：
-// 有候选的 scored 直接读候选.language；空候选的 scored 视为另一种语言；
-// downloaded / below_threshold / no_candidate 沿用最近一次 scored 的语言。
+// 给决策行补语言与候选明细。系统固定为单中文：新日志 language 列为 zh，
+// 历史日志（language 为空）也统一按中文处理，不再做中英交替推断。
 function annotateDecisionRows(rows: Decision[]): AnnotatedDecision[] {
-  let lastScoredLang: string | undefined
-  let lastScoredHadCandidates = false
-  const other = (l?: string) => (l === 'zh' || l === 'zho' ? 'en' : l === 'en' ? 'zh' : l)
   return rows.map((d) => {
     const candidateList = d.step === 'scored' ? expandCandidates(d) : []
-    let lang: string | undefined
-    if (d.step === 'scored') {
-      if (Array.isArray(d.candidates)) {
-        for (const c of d.candidates as Record<string, unknown>[]) {
-          if (c.language) { lang = String(c.language); break }
-        }
+    let lang: string | undefined = d.language || undefined
+    if (!lang && d.step === 'scored' && Array.isArray(d.candidates)) {
+      for (const c of d.candidates as Record<string, unknown>[]) {
+        if (c.language) { lang = String(c.language); break }
       }
-      if (!lang) lang = other(lastScoredHadCandidates ? lastScoredLang : other(lastScoredLang))
-      lastScoredLang = lang
-      lastScoredHadCandidates = candidateList.length > 0
-    } else if (d.step === 'downloaded' || d.step === 'below_threshold' || d.step === 'no_candidate') {
-      lang = lastScoredLang
     }
-    return { ...d, lang, candidateList }
+    return { ...d, lang: lang || 'zh', candidateList }
   })
 }
 

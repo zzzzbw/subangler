@@ -27,7 +27,10 @@ def test_fernet_key_created_and_reused(tmp_path):
 
 
 def test_default_values(store):
-    assert store.get("general.languages") == ["zh", "en"]
+    # 系统固定为单中文，不再有多语言/仅用中文/双语合并等配置项。
+    for retired in ("general.languages", "general.chinese_only", "output.merge_bilingual"):
+        with pytest.raises(ConfigError):
+            store.get(retired)
     assert store.get("providers.min_score") == 60
     assert store.get("output.skip_existing") is True
 
