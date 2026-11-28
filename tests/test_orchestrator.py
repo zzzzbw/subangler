@@ -88,17 +88,63 @@ def test_scan_library_logs_each_file(quota):
 
 
 def test_skip_existing_language(quota, tmp_path):
-    video = make_video("/media/show.mkv", {"en"})
+    """开关打开 + 上层查到已有外挂字幕 → 跳过，不发起搜索。"""
+    video = make_video("/media/show.mkv")
     kernel = MagicMock()
     kernel.scan.return_value = [video]
     kernel.refine.return_value = video
     kernel.list_subtitles.return_value = {video: []}
 
-    cfg = OrchestratorConfig(languages=["en"], providers=["opensubtitles"], min_score=0)
+    cfg = OrchestratorConfig(
+        languages=["en"], providers=["opensubtitles"], min_score=0, skip_existing=True,
+    )
     orch = DownloadOrchestrator(cfg, kernel, quota)
-    results = orch.download_video("/media/show.mkv")
+    results = orch.download_video("/media/show.mkv", existing_languages={"en"})
     assert results[0].status == "skipped_existing"
     kernel.list_subtitles.assert_not_called()
+
+
+def test_skip_existing_ignores_embedded_only(quota):
+    """内嵌轨不参与判断：即使开关打开，只要没有外挂字幕记录就不跳过。"""
+    video = make_video("/media/show.mkv", {"en"})  # Subliminal 扫描带的语言（内嵌/外挂混合）不应作为依据
+    sub = make_sub(provider="opensubtitles")
+    kernel = MagicMock()
+    kernel.scan.return_value = [video]
+    kernel.refine.return_value = video
+    kernel.list_subtitles.return_value = {video: [sub]}
+    kernel.score.return_value = 90
+    kernel.download.return_value = True
+    kernel.save.return_value = [MagicMock(subtitle_path="/media/show.en.srt")]
+
+    cfg = OrchestratorConfig(languages=["en"], providers=["opensubtitles"], min_score=60, skip_existing=True)
+    orch = DownloadOrchestrator(cfg, kernel, quota)
+    # 上层明确传入空集合（数据库无外挂字幕记录），即使 video.subtitle_languages 有值也不跳过
+    results = orch.download_video("/media/show.mkv", existing_languages=set())
+    assert results[0].status == "downloaded"
+    kernel.list_subtitles.assert_called_once()
+
+
+def test_skip_existing_disabled_still_downloads(quota):
+    """关闭 skip_existing 后，即使有外挂字幕也应照常搜索下载（允许覆盖）。"""
+    video = make_video("/media/show.mkv")
+    sub = make_sub(provider="opensubtitles")
+    kernel = MagicMock()
+    kernel.scan.return_value = [video]
+    kernel.refine.return_value = video
+    kernel.list_subtitles.return_value = {video: [sub]}
+    kernel.score.return_value = 90
+    kernel.download.return_value = True
+    kernel.save.return_value = [MagicMock(subtitle_path="/media/show.en.srt")]
+
+    cfg = OrchestratorConfig(
+        languages=["en"], providers=["opensubtitles"], min_score=60, skip_existing=False,
+    )
+    orch = DownloadOrchestrator(cfg, kernel, quota)
+    results = orch.download_video("/media/show.mkv", existing_languages={"en"})
+
+    assert results[0].status == "downloaded"
+    kernel.list_subtitles.assert_called_once()
+    kernel.download.assert_called_once_with(sub)
 
 
 def test_no_candidate_below_threshold(quota):

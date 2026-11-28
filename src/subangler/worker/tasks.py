@@ -238,7 +238,15 @@ def run_download_batch(ctx: TaskContext, video_ids: list[int], languages: list[s
     for idx, video in enumerate(videos):
         if progress:
             progress(int(idx / max(total, 1) * 100), f" downloading {video.path}")
-        batch = orch.download_video(video.path)
+        # "已有外挂字幕"以数据库 Subtitle 表为准：下载阶段 Subliminal 单视频扫描
+        # 不会把同名字幕文件关联到 Video，video.subtitle_languages 通常为空。
+        with ctx.SessionLocal() as session:
+            existing_langs = {
+                str(row[0]) for row in session.execute(
+                    select(Subtitle.language).where(Subtitle.video_id == video.id)
+                ).all()
+            }
+        batch = orch.download_video(video.path, existing_languages=existing_langs)
         # 按视频聚合本次下载结果，决定最终视频状态：
         # 任一语言成功 → has_subtitle；全部语言失败/无候选/低分 → needs_attention（字幕异常）。
         # skipped_existing 不算异常（本就有字幕）。

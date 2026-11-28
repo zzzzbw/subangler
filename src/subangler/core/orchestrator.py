@@ -142,8 +142,13 @@ class DownloadOrchestrator:
                   reason=f"扫描完成，共发现 {len(result)} 个视频")
         return result
 
-    def download_video(self, path: str) -> list[DownloadOutcome]:
-        """对单个视频下载配置语言；系统固定为单中文时只有中文轮次。"""
+    def download_video(self, path: str, existing_languages: set[str] | None = None) -> list[DownloadOutcome]:
+        """对单个视频下载配置语言；系统固定为单中文时只有中文轮次。
+
+        existing_languages：上层（Worker）从数据库 Subtitle 表查出的该视频已有外挂字幕语言。
+        下载阶段 Subliminal 单视频扫描不会关联外挂字幕文件，video.subtitle_languages 通常为空，
+        因此"已有外挂字幕"必须由此参数显式传入，skip_existing 判断才可靠。
+        """
         videos = self.kernel.scan(Path(path).parent)
         target = next((v for v in videos if video_path(v) == path), None)
         if target is None:
@@ -151,9 +156,14 @@ class DownloadOrchestrator:
             target = Video(path)
         self.kernel.refine(target)
 
+        # 上层传入的已有外挂字幕语言优先；未传时回退到 Subliminal 扫描结果（兼容直接调用）。
+        existing = set(existing_languages) if existing_languages is not None else {
+            str(l) for l in (target.subtitle_languages or set()) if str(l) != "und"
+        }
+
         outcomes: list[DownloadOutcome] = []
         for lang_code in self.config.languages:
-            outcomes.append(self._download_one_language(target, lang_code))
+            outcomes.append(self._download_one_language(target, lang_code, existing))
         return outcomes
 
     # ---------- Provider 路由 ----------
@@ -191,15 +201,20 @@ class DownloadOrchestrator:
         return adapters
 
     # ---------- 主流程 ----------
-    def _download_one_language(self, video: Video, lang_code: str) -> DownloadOutcome:
+    def _download_one_language(self, video: Video, lang_code: str,
+                               existing_languages: set[str] | None = None) -> DownloadOutcome:
         language = to_language(lang_code)
         path = video_path(video)
 
-        # 1) 已有字幕/内嵌轨检测
-        existing = {str(l) for l in (video.subtitle_languages or set()) if str(l) != "und"}
-        if language.alpha2 in existing or str(language) in existing:
+        # 1) 已有外挂字幕检测（受 output.skip_existing 控制）
+        # 已有外挂字幕由上层从数据库 Subtitle 表查出并传入（下载阶段 Subliminal 扫描不带外挂文件）。
+        # 内嵌轨不参与此判断：它在视频文件内部、无法被覆盖，不属于"外挂字幕"。
+        # 开关关闭时照常搜索下载，保存环节会直接覆盖同名文件。
+        existing = set(existing_languages or ())
+        already_has = language.alpha2 in existing or str(language) in existing
+        if self.config.skip_existing and already_has:
             self._log("skip_existing", video=video.name, lang=lang_code, existing=sorted(existing))
-            return DownloadOutcome(path, lang_code, "skipped_existing", reason="已有字幕或内嵌轨")
+            return DownloadOutcome(path, lang_code, "skipped_existing", reason="已有外挂字幕，按设置跳过")
 
         configured = self._providers_for(lang_code)
         native_available = self._native_available(configured)

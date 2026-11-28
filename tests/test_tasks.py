@@ -259,6 +259,24 @@ def test_batch_languages_always_zh(ctx):
     assert orch.config.languages == ["zh"]
 
 
+def test_batch_passes_external_subtitle_languages_from_db(ctx):
+    """Worker 从数据库 Subtitle 表查出已有外挂语言，传给编排层用于 skip_existing 判断。"""
+    vid = _make_one_video(ctx)
+    with ctx.SessionLocal() as session:
+        session.add_all([
+            Subtitle(video_id=vid, language="zh", path="/media/a.zh.srt", provider="fake", score=90),
+            Subtitle(video_id=vid, language="en", path="/media/a.en.srt", provider="fake", score=90),
+        ])
+        session.commit()
+    with patch.object(ctx, "orchestrator") as factory:
+        orch = MagicMock()
+        orch.config.languages = ["zh"]
+        orch.download_video.return_value = []
+        factory.return_value = orch
+        run_download_batch(ctx, [vid])
+        orch.download_video.assert_called_once_with("/media/a.mkv", existing_languages={"zh", "en"})
+
+
 def test_existing_subtitle_kept_as_has_subtitle(ctx):
     """已有字幕（含历史英文字幕 / 内嵌轨）中文轮失败也不降级为字幕异常。"""
     vid = _make_one_video(ctx)
