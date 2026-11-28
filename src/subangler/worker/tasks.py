@@ -79,12 +79,16 @@ class TaskContext:
 
         def on_decision(record: dict[str, Any]) -> None:
             with self.SessionLocal() as session:
+                # provider_searched / scan 等步骤带 found 计数，一并落库供前端展示"找到 N 个候选"。
+                candidates = record.get("candidates")
+                if candidates is None and record.get("found") is not None:
+                    candidates = {"found": record["found"]}
                 session.add(DecisionLog(
                     job_id=record.get("job_id"),
                     video_id=record.get("video_id"),
                     step=str(record.get("step", "")),
                     provider=record.get("provider"),
-                    candidate_json=json.dumps(record.get("candidates"), ensure_ascii=False) if record.get("candidates") else None,
+                    candidate_json=json.dumps(candidates, ensure_ascii=False) if candidates else None,
                     score=record.get("score") or record.get("best"),
                     reason=record.get("reason") or record.get("error"),
                     latency_ms=record.get("latency_ms"),

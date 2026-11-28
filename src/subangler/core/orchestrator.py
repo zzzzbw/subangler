@@ -213,16 +213,28 @@ class DownloadOrchestrator:
         if native_available:
             self.kernel.provider_names = native_available
             self.kernel.reset_pool()
+            native_started = time.monotonic()
             try:
                 found = self.kernel.list_subtitles({video}, {language})
+                # 原生源由 Subliminal 批量搜索，按字幕实例归属到具体插件，
+                # 补记逐源 provider_searched（与自建源日志口径一致，便于排查"哪个源搜到了"）。
+                found_by_provider: dict[str, int] = {}
                 for sub in found.get(video, []):
                     score = int(self.kernel.score(sub, video))
                     provider = getattr(sub, "provider_name", None) or type(sub).__module__.split(".")[-1]
+                    # 用小写归一化 key 累加，确保 "OpenSubtitles"/"opensubtitles" 计为同一源。
+                    pkey = provider.lower()
+                    found_by_provider[pkey] = found_by_provider.get(pkey, 0) + 1
                     view = {
                         "provider": provider, "score": score, "language": str(sub.language),
                         "hearing_impaired": getattr(sub, "hearing_impaired", None), "source": "native",
                     }
                     searched.append(_ScoredCandidate(provider, score, "native", sub, None, view))
+                native_latency = int((time.monotonic() - native_started) * 1000)
+                for plugin in native_available:
+                    count = found_by_provider.get(plugin.lower(), 0)
+                    self._log("provider_searched", provider=plugin, lang=lang_code,
+                              found=count, latency_ms=native_latency)
             except Exception as exc:  # noqa: BLE001
                 for provider in native_available:
                     self.quota.record_failure(provider, str(exc))

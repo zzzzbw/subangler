@@ -139,6 +139,32 @@ def test_download_and_save(quota):
     kernel.save.assert_called_once()
 
 
+def test_native_provider_logs_searched_per_provider(quota):
+    """原生源批量搜索后按插件补记 provider_searched，带找到的候选数（含 0 命中源）。"""
+    video = make_video("/media/show.mkv")
+    sub1 = make_sub(provider="OpenSubtitles")   # 大小写差异应能归并到 opensubtitles
+    sub2 = make_sub(provider="opensubtitles")
+    kernel = MagicMock()
+    kernel.scan.return_value = [video]
+    kernel.refine.return_value = video
+    kernel.list_subtitles.return_value = {video: [sub1, sub2]}
+    kernel.score.return_value = 90
+    kernel.download.return_value = True
+    kernel.save.return_value = [MagicMock(subtitle_path="/media/show.en.srt")]
+
+    logs: list[dict] = []
+    cfg = OrchestratorConfig(
+        languages=["en"], providers=["opensubtitles", "podnapisi"], min_score=60,
+    )
+    orch = DownloadOrchestrator(cfg, kernel, quota, on_decision=logs.append)
+    orch.download_video("/media/show.mkv")
+
+    searched = [r for r in logs if r.get("step") == "provider_searched"]
+    by_provider = {r["provider"]: r.get("found") for r in searched}
+    assert by_provider == {"opensubtitles": 2, "podnapisi": 0}
+    assert all(isinstance(r.get("latency_ms"), int) for r in searched)
+
+
 def test_best_score_wins(quota):
     video = make_video("/media/show.mkv")
     low = make_sub(provider="low")

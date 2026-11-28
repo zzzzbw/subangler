@@ -14,6 +14,8 @@ export default function Jobs({ push }: { push: ToastPush }) {
   const [error, setError] = useState('')
   const [activeId, setActiveId] = useState<number | null>(focusJob)
   const [decisions, setDecisions] = useState<Decision[]>([])
+  // 下载详情按剧集折叠：记录当前展开的剧集（video_path）。切换任务时清空。
+  const [expandedEpisodes, setExpandedEpisodes] = useState<Set<string>>(new Set())
   const [live, setLive] = useState<{ state: string; progress: number; error_message: string | null } | null>(null)
   const closeStream = useRef<(() => void) | null>(null)
   // 记录每个任务订阅开始时的状态与是否已提示，避免回看历史终态任务时反复弹提示。
@@ -47,7 +49,7 @@ export default function Jobs({ push }: { push: ToastPush }) {
   }, [])
 
   function selectJob(id: number) {
-    setActiveId(id); setDecisions([]); setLive(null)
+    setActiveId(id); setDecisions([]); setLive(null); setExpandedEpisodes(new Set())
     if (closeStream.current) closeStream.current()
     // 订阅开始时若任务已是终态，说明是回看历史，不应把它当成"刚完成"来提示。
     if (!initialState.current.has(id)) {
@@ -95,6 +97,44 @@ export default function Jobs({ push }: { push: ToastPush }) {
   const scanFiles = decisions.filter((d) => d.step === 'scan_file')
   const downloadResults = decisions.filter((d) => d.step === 'download_result')
   const otherDecisions = decisions.filter((d) => d.step !== 'scan_file' && d.step !== 'download_result')
+  // 逐集决策日志（provider_searched/scored/downloaded 等）没有 video_id，
+  // 但按处理顺序紧跟在该集的 download_result 之前，因此用 download_result 作为分组边界。
+  const EPISODE_STEPS = new Set([
+    'provider_searched', 'provider_search_failed', 'scored', 'downloaded',
+    'below_threshold', 'no_candidate', 'provider_throttled', 'save_failed', 'skip_existing',
+  ])
+  const globalLogs = otherDecisions.filter((d) => !EPISODE_STEPS.has(d.step))
+  const episodeLogs = otherDecisions.filter((d) => EPISODE_STEPS.has(d.step))
+  interface EpisodeGroup {
+    videoPath: string
+    results: Decision[]
+    logs: AnnotatedDecision[]
+    logsAssigned: boolean
+  }
+  const episodeGroups = new Map<string, EpisodeGroup>()
+  let pending: Decision[] = []
+  // 按 id 合并排序，保证流式追加新日志后分组边界依然正确。
+  for (const d of [...downloadResults, ...episodeLogs].sort((a, b) => a.id - b.id)) {
+    if (d.step === 'download_result') {
+      const meta = downloadMeta(d)
+      const key = meta.video_path || d.reason || ''
+      if (!episodeGroups.has(key)) episodeGroups.set(key, { videoPath: key, results: [], logs: [], logsAssigned: false })
+      const group = episodeGroups.get(key)!
+      group.results.push(d)
+      // 同一集可能有中文/英文两条 download_result，日志只在第一条时归集一次。
+      if (!group.logsAssigned) {
+        group.logs = annotateDecisionRows(pending)
+        group.logsAssigned = true
+      }
+      pending = []
+    } else {
+      pending.push(d)
+    }
+  }
+  const episodes = [...episodeGroups.values()]
+  // 还没遇到 download_result 的尾部日志（任务运行中）留在全局区展示。
+  const trailingLogs = annotateDecisionRows(pending)
+  const standaloneLogs = [...annotateDecisionRows(globalLogs), ...trailingLogs]
   const lastScanMeta = scanFiles.length ? scanMeta(scanFiles[scanFiles.length - 1]) : {}
   const scanTotal = lastScanMeta.total || decisions.find((d) => d.step === 'scan' && d.reason?.includes('共发现'))?.reason?.match(/\d+/)?.[0] || '?'
   // 兼容早期任务：统计值曾写进 error_message，这里转成友好摘要，不再显示成红色报错。
@@ -171,40 +211,73 @@ export default function Jobs({ push }: { push: ToastPush }) {
                       </div>
                     </div>
                   )}
-                  {downloadResults.length > 0 && (
+                  {episodes.length > 0 && (
                     <div className="download-result-block">
-                      <p className="download-result-head">下载详情 · {downloadResults.length} 条</p>
-                      <div className="download-result-list">
-                        {downloadResults.map((d) => {
-                          const meta = downloadMeta(d)
-                          const { name } = splitPath(meta.video_path || d.reason || '')
+                      <p className="download-result-head">下载详情 · {episodes.length} 集</p>
+                      <div className="episode-list">
+                        {episodes.map((group) => {
+                          const videoPath = group.videoPath
+                          const rows = group.results
+                          const { name, dir } = splitPath(videoPath)
+                          const okCount = rows.filter((d) => downloadMeta(d).status === 'downloaded').length
+                          const expanded = expandedEpisodes.has(videoPath)
                           return (
-                            <div key={d.id} className="download-result-row">
-                              <Badge tone="default">{langLabel(meta.language || '')}</Badge>
-                              <Badge tone={downloadTone(meta.status)}>{downloadLabel(meta.status)}</Badge>
-                              {meta.score != null && <Badge tone={meta.score >= 60 ? 'ok' : 'warn'}>{meta.score}分</Badge>}
-                              <span className="download-video" title={meta.video_path}>{name || '—'}</span>
-                              <span className="download-detail" title={d.reason || meta.detail || ''}>
-                                {d.reason || meta.detail || '—'}
-                                {meta.provider && <span className="download-provider"> · {meta.provider}</span>}
-                              </span>
+                            <div key={videoPath} className={`episode-card ${expanded ? 'expanded' : ''}`}>
+                              <button
+                                type="button"
+                                className="episode-head"
+                                onClick={() => setExpandedEpisodes((prev) => {
+                                  const next = new Set(prev)
+                                  if (next.has(videoPath)) next.delete(videoPath)
+                                  else next.add(videoPath)
+                                  return next
+                                })}
+                                aria-expanded={expanded}
+                                title={videoPath}
+                              >
+                                <span className="episode-toggle">{expanded ? '▾' : '▸'}</span>
+                                <span className="episode-name">{name || '—'}</span>
+                                <span className="episode-dir" title={dir}>{dir}</span>
+                                <Badge tone={okCount > 0 ? 'ok' : 'warn'}>{okCount}/{rows.length} 成功</Badge>
+                              </button>
+                              {expanded && (
+                                <>
+                                  <div className="episode-rows">
+                                    {rows.map((d) => {
+                                      const meta = downloadMeta(d)
+                                      return (
+                                        <div key={d.id} className="download-result-row">
+                                          <Badge tone="default">{langLabel(meta.language || '')}</Badge>
+                                          <Badge tone={downloadTone(meta.status)}>{downloadLabel(meta.status)}</Badge>
+                                          {meta.score != null && <Badge tone={meta.score >= 60 ? 'ok' : 'warn'}>{meta.score}分</Badge>}
+                                          <span className="download-detail" title={d.reason || meta.detail || ''}>
+                                            {meta.provider ? `来源 ${meta.provider}` : ''}
+                                            <span className="download-provider">
+                                              {(meta.provider ? ' · ' : '') + (meta.detail || d.reason || '')}
+                                            </span>
+                                          </span>
+                                        </div>
+                                      )
+                                    })}
+                                  </div>
+                                  {group.logs.length > 0 && (
+                                    <div className="episode-decisions">
+                                      <p className="episode-decisions-head">处理过程 · {group.logs.length} 条</p>
+                                      <DecisionRows rows={group.logs} />
+                                    </div>
+                                  )}
+                                </>
+                              )}
                             </div>
                           )
                         })}
                       </div>
                     </div>
                   )}
-                  {otherDecisions.length > 0 && (
-                    <div className="decision-list">
-                      {otherDecisions.map((d) => (
-                        <div key={d.id} className="decision-row">
-                          <span className={`decision-step step-${d.step}`}>{stepLabel(d.step)}</span>
-                          <span className="decision-provider">{d.provider || '—'}</span>
-                          {d.score != null && <Badge tone={d.score >= 60 ? 'ok' : 'warn'}>{d.score}分</Badge>}
-                          <span className="decision-reason">{humanizeReason(d.reason)}</span>
-                          {d.latency_ms != null && <span className="decision-latency">{d.latency_ms}ms</span>}
-                        </div>
-                      ))}
+                  {standaloneLogs.length > 0 && (
+                    <div className="standalone-decisions">
+                      <p className="standalone-decisions-head">其他决策日志</p>
+                      <DecisionRows rows={standaloneLogs} />
                     </div>
                   )}
                 </>
@@ -235,6 +308,111 @@ interface DownloadMeta {
 function downloadMeta(d: Decision): DownloadMeta {
   if (!d.candidates || typeof d.candidates !== 'object' || Array.isArray(d.candidates)) return {}
   return d.candidates as DownloadMeta
+}
+
+interface ScoreItem { provider: string; score: number; winner: boolean; release?: string; source: string }
+interface AnnotatedDecision extends Decision {
+  lang?: string
+  candidateList: ScoreItem[]
+}
+
+// 把 scored 行的候选明细展开：按分数降序，最高分标记胜出；去重同源自建候选，保留最有代表性的。
+function expandCandidates(d: Decision): ScoreItem[] {
+  if (!Array.isArray(d.candidates)) return []
+  type Draft = Omit<ScoreItem, 'winner'>
+  const items: Draft[] = (d.candidates as Record<string, unknown>[]).map((c) => ({
+    provider: String(c.provider || '—'),
+    score: Number(c.score) || 0,
+    release: c.release_name ? String(c.release_name) : undefined,
+    source: String(c.source || ''),
+  }))
+  // 同一 provider 的多个候选（ASSRT 列出多集）只保留最高分那条，避免刷屏。
+  const best = new Map<string, Draft>()
+  for (const it of items) {
+    const prev = best.get(it.provider)
+    if (!prev || it.score > prev.score) best.set(it.provider, it)
+  }
+  const sorted = [...best.values()].sort((a, b) => b.score - a.score)
+  const top = sorted[0]?.score ?? 0
+  return sorted.map((it) => ({ ...it, winner: it.score === top }))
+}
+
+// 给决策行补语言与候选明细。一集通常先中文后英文：
+// 有候选的 scored 直接读候选.language；空候选的 scored 视为另一种语言；
+// downloaded / below_threshold / no_candidate 沿用最近一次 scored 的语言。
+function annotateDecisionRows(rows: Decision[]): AnnotatedDecision[] {
+  let lastScoredLang: string | undefined
+  let lastScoredHadCandidates = false
+  const other = (l?: string) => (l === 'zh' || l === 'zho' ? 'en' : l === 'en' ? 'zh' : l)
+  return rows.map((d) => {
+    const candidateList = d.step === 'scored' ? expandCandidates(d) : []
+    let lang: string | undefined
+    if (d.step === 'scored') {
+      if (Array.isArray(d.candidates)) {
+        for (const c of d.candidates as Record<string, unknown>[]) {
+          if (c.language) { lang = String(c.language); break }
+        }
+      }
+      if (!lang) lang = other(lastScoredHadCandidates ? lastScoredLang : other(lastScoredLang))
+      lastScoredLang = lang
+      lastScoredHadCandidates = candidateList.length > 0
+    } else if (d.step === 'downloaded' || d.step === 'below_threshold' || d.step === 'no_candidate') {
+      lang = lastScoredLang
+    }
+    return { ...d, lang, candidateList }
+  })
+}
+
+// 决策行的原因文案：有原始 reason 就友好化；没有则按步骤给实际含义，
+// 避免显示无意义的「—」。评分行有候选时详情已在下方候选面板，原因留空。
+function decisionReason(d: AnnotatedDecision): string {
+  if (d.reason) return humanizeReason(d.reason)
+  switch (d.step) {
+    case 'provider_searched': {
+      const found = (d.candidates as { found?: number } | null)?.found
+      return typeof found === 'number' ? `找到 ${found} 个候选` : '搜索完成'
+    }
+    case 'scored': return d.candidateList.length > 0 ? '' : '无候选，未找到匹配字幕'
+    case 'below_threshold': return '低于阈值 60，未采用'
+    case 'no_candidate': return '所有字幕源均无候选'
+    case 'downloaded': return '已保存字幕文件'
+    default: return ''
+  }
+}
+
+// 决策日志行（含候选评分展开），剧集内与全局区共用同一渲染。
+function DecisionRows({ rows }: { rows: AnnotatedDecision[] }) {
+  return (
+    <div className="decision-list">
+      {rows.map((d) => (
+        <div key={d.id}>
+          <div className="decision-row">
+            <span className={`decision-step step-${d.step}`}>{stepLabel(d.step)}</span>
+            {d.lang && <span className="decision-lang">{langLabel(d.lang)}</span>}
+            <span className="decision-provider">{d.provider || ''}</span>
+            {d.score != null && <Badge tone={d.score >= 60 ? 'ok' : 'warn'}>{d.score}分</Badge>}
+            <span className="decision-reason">{decisionReason(d)}</span>
+            {d.latency_ms != null && <span className="decision-latency">{d.latency_ms}ms</span>}
+          </div>
+          {d.step === 'scored' && d.candidateList.length > 0 && (
+            <div className="score-detail">
+              <div className="score-detail-head">候选评分 · {d.candidateList.length} 个（阈值 60，按分数排序）</div>
+              <div className="score-detail-list">
+                {d.candidateList.map((c, i) => (
+                  <div key={i} className={`score-item ${c.winner ? 'winner' : ''}`}>
+                    <span className="score-item-provider">{c.provider}</span>
+                    <Badge tone={c.score >= 60 ? 'ok' : 'warn'}>{c.score}分</Badge>
+                    {c.winner && <span className="score-win-mark">✓ 采用</span>}
+                    {c.release && <span className="score-item-release" title={c.release}>{c.release}</span>}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      ))}
+    </div>
+  )
 }
 
 function downloadLabel(status?: string): string {
