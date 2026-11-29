@@ -30,9 +30,9 @@ def client_and_ctx(tmp_path, monkeypatch):
         session.add(lib)
         session.flush()
         videos = [
-            Video(library_id=lib.id, path="/media/Fallout/S01E01.mkv", title="Fallout", status="missing"),
-            Video(library_id=lib.id, path="/media/Fallout/S01E02.mkv", title="Fallout", status="missing"),
-            Video(library_id=lib.id, path="/media/BreakingBad/S02E01.mkv", title="Breaking Bad", status="missing"),
+            Video(library_id=lib.id, path="/media/Fallout/S01E01.mkv", title="Fallout", status="scanned"),
+            Video(library_id=lib.id, path="/media/Fallout/S01E02.mkv", title="Fallout", status="scanned"),
+            Video(library_id=lib.id, path="/media/BreakingBad/S02E01.mkv", title="Breaking Bad", status="scanned"),
         ]
         session.add_all(videos)
         session.flush()

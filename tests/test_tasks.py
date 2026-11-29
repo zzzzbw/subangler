@@ -27,6 +27,16 @@ def ctx(tmp_path, monkeypatch):
     return c
 
 
+def _make_one_video(ctx, path="/media/a.mkv"):
+    """建一个媒体库 + 单个 scanned 视频，返回 video id。"""
+    with ctx.SessionLocal() as session:
+        lib = MediaLibrary(root_path="/media", name="TV")
+        session.add(lib); session.flush()
+        session.add(Video(library_id=lib.id, path=path, status="scanned"))
+        session.commit()
+        return session.execute(select(Video)).scalar_one().id
+
+
 def test_task_context_honors_explicit_zero_min_score(ctx):
     """显式设置的 0 不应被当作“未设置”回落到 60。"""
     ctx.config_store.set("providers.min_score", 0)
@@ -118,8 +128,6 @@ def test_download_batch_updates_video_status(ctx):
 
     with patch.object(ctx, "orchestrator") as mock_orch_factory:
         orch = MagicMock()
-        from subangler.core.orchestrator import DownloadOutcome
-
         orch.download_video.return_value = [DownloadOutcome(
             video_path="/media/Show.S01E01.mkv", language="zh", status="downloaded",
             provider="fake", score=90, subtitle_path="/media/Show.S01E01.zh.srt",
@@ -148,8 +156,6 @@ def test_download_batch_updates_video_status(ctx):
 
 def test_download_all_failed_marks_video_needs_attention(ctx):
     """全部语言下载失败/无候选 → 视频标记 needs_attention（字幕异常），供筛选。"""
-    from subangler.core.orchestrator import DownloadOutcome
-
     with ctx.SessionLocal() as session:
         lib = MediaLibrary(root_path="/media")
         session.add(lib)
@@ -181,7 +187,7 @@ def test_api_libraries_and_videos(ctx, tmp_path, monkeypatch):
         lib = MediaLibrary(root_path="/media", name="TV")
         session.add(lib)
         session.flush()
-        session.add(Video(library_id=lib.id, path="/media/a.mkv", status="missing"))
+        session.add(Video(library_id=lib.id, path="/media/a.mkv", status="scanned"))
         session.commit()
 
     with TestClient(app) as client:
@@ -193,7 +199,7 @@ def test_api_libraries_and_videos(ctx, tmp_path, monkeypatch):
         assert r.status_code == 200
         assert len(r.json()["items"]) == 1
 
-        r = client.get("/api/videos?status=missing")
+        r = client.get("/api/videos?status=missing_zh")
         assert r.status_code == 200
         assert len(r.json()["items"]) == 1
 
@@ -227,15 +233,6 @@ def test_api_libraries_and_videos(ctx, tmp_path, monkeypatch):
         assert all(isinstance(item["id"], int) for item in items)
 
     reset_config_store()
-
-
-def _make_one_video(ctx):
-    with ctx.SessionLocal() as session:
-        lib = MediaLibrary(root_path="/media", name="TV")
-        session.add(lib); session.flush()
-        session.add(Video(library_id=lib.id, path="/media/a.mkv", status="missing"))
-        session.commit()
-        return session.execute(select(Video)).scalar_one().id
 
 
 def test_orchestrator_is_always_single_chinese(ctx):

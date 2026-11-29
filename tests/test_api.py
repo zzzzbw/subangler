@@ -5,25 +5,14 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
-from fastapi.testclient import TestClient
 
-from subangler.auth import AuthManager, set_auth_manager
-from subangler.config import reset_config_store
 from subangler.main import app
 
 
 @pytest.fixture(autouse=True)
-def isolated_env(tmp_path, monkeypatch):
-    monkeypatch.setenv("ADMIN_USERNAME", "admin")
-    monkeypatch.setenv("ADMIN_PASSWORD", "test-password-123")
-    monkeypatch.setenv("SUBANGLER_DB_PATH", str(tmp_path / "app.db"))
-    reset_config_store()
-    set_auth_manager(AuthManager(db_path=str(tmp_path / "auth.db")))
-    from subangler.auth import init_auth_from_config
-
-    init_auth_from_config(db_path=str(tmp_path / "auth.db"))
+def _isolated_api_env(isolated_env):
+    """本模块所有用例复用 conftest 的隔离环境。"""
     yield
-    reset_config_store()
 
 
 def test_test_flaresolverr_requires_login(client):
@@ -395,9 +384,3 @@ def test_video_stats_and_options_not_truncated(client):
     assert body["missing_zh"] == 1001
     assert body["coverage"] == 0
     assert len(client.get("/api/videos/options").json()["items"]) == 1001
-
-
-@pytest.fixture
-def client():
-    with TestClient(app) as c:
-        yield c
