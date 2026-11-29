@@ -455,6 +455,9 @@ function stepLabel(step: string): string {
     scored: '评分', selection: '选片',
     downloaded: '已下载', download_failed: '下载失败', below_threshold: '评分不足',
     provider_throttled: '源熔断', skip_existing: '跳过已有',
+    provider_skipped: '跳过字幕源', provider_searched: '搜索完成',
+    provider_search_failed: '字幕源搜索失败', search_failed: '搜索失败',
+    rate_limited: '触发限速', candidate_installed: '人工安装',
   }
   // 后端新增的 step 未在此登记时显示原文，避免空白。
   return map[step] || step
