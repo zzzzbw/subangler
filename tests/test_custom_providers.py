@@ -290,6 +290,26 @@ def test_subdl_download_zip_extract():
     client.close()
 
 
+def test_subdl_download_does_not_record_usage():
+    """下载记账由编排层统一处理，Provider 内部不再重复记账。"""
+    from unittest.mock import MagicMock
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=srt_zip())
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    quota = MagicMock()
+    provider = SubdlProvider("test-key", quota=quota, client=client)
+    cand = Candidate(
+        provider="subdl", external_id="abc123", language="zh", release_name="Furious.S01E01",
+        extra={"url": "https://dl.subdl.com/subtitle/1234.srt"},
+    )
+    result = provider.download(cand)
+    assert result.content
+    quota.record_usage.assert_not_called()
+    client.close()
+
+
 def test_subdl_quota_error():
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"error": {"code": "quota_exceeded", "message": "daily limit"}})

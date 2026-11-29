@@ -142,8 +142,7 @@ class SubdlProvider(ProviderAdapter):
             if not url:
                 raise ProviderError("SubDL 下载响应缺少 url")
             resp = self._client.get(str(url), headers=self._headers())
-        if self.quota:
-            self.quota.record_usage(self.name, "download")
+        # 下载记账统一由编排层在落盘成功后处理，避免双倍计数。
         return extract_subtitle_from_archive(resp.content, f"{nid}.srt")
 
     def _capture_quota(self, resp: httpx.Response) -> None:

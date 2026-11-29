@@ -61,6 +61,34 @@ def test_providers_for_ignores_old_language_order(quota):
     assert not hasattr(cfg, "language_provider_order")
 
 
+def test_install_candidate_records_download_once(quota, tmp_path):
+    """人工安装走编排层记账，且每个自建源只记一次 download。"""
+    from subangler.core.provider_base import Candidate, DownloadedSubtitle
+
+    class FakeProvider:
+        name = "subdl"
+
+        def download(self, candidate):
+            return DownloadedSubtitle(content=b"subtitle", ext=".srt")
+
+    video = tmp_path / "show.mkv"
+    video.touch()
+    orch = DownloadOrchestrator(
+        OrchestratorConfig(), MagicMock(), quota,
+        custom_providers={"subdl": FakeProvider()},
+    )
+    spy = MagicMock(wraps=quota.record_usage)
+    quota.record_usage = spy
+
+    path = orch.install_candidate(
+        str(video), "zh",
+        Candidate(provider="subdl", external_id="x", language="zh", release_name="show"),
+    )
+    assert Path(path).exists()
+    assert spy.call_count == 1
+    assert spy.call_args[0] == ("subdl", "download")
+
+
 def test_to_language():
     assert to_language("zh").alpha2 == "zh"
     assert to_language("en").alpha2 == "en"

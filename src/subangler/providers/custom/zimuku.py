@@ -166,8 +166,7 @@ class ZimukuProvider(ProviderAdapter):
             try:
                 resp = self._client.get(link["url"], headers=self._headers())
                 if resp.status_code < 400:
-                    if self.quota:
-                        self.quota.record_usage(self.name, "download")
+                    # 下载记账统一由编排层在落盘成功后处理，避免双倍计数。
                     return extract_subtitle_from_archive(resp.content, link["filename"])
                 last_error = ProviderError(f"下载 HTTP {resp.status_code}")
             except httpx.HTTPError as exc:
