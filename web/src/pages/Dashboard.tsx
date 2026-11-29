@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api } from '../api'
 import type { Video, ProviderItem, HealthReport } from '../types'
-import { Badge, Card, CheckList, Dot, Empty, ErrorBox, PageHead, Spinner, baseName, usePolling, type ToastPush } from '../components/ui'
+import { Badge, Card, CheckList, Dot, Empty, ErrorBox, PageHead, Spinner, baseName, isAbnormal, usePolling, type ToastPush } from '../components/ui'
 
 type VideoStats = {
   total: number; has_subtitle: number; needs_attention: number; embedded: number;
@@ -42,7 +42,7 @@ export default function Dashboard({ push }: { push: ToastPush }) {
   const missingZh = stats.missing_zh
   const coverage = stats.coverage
   // 字幕异常 = 自动下载彻底失败的剧集（needs_attention / failed），由下载任务回写状态。
-  const abnormal = videos
+  const abnormal = videos.filter(isAbnormal)
   const enabledProviders = providers.filter((p) => p.enabled)
   const brokenProviders = providers.filter((p) => p.state === 'BROKEN' || p.state === 'THROTTLED')
 

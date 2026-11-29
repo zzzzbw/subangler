@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api } from '../api'
 import type { Video, Library } from '../types'
-import { Badge, Card, Empty, ErrorBox, Spinner, Pager, PageHead, baseName, hasLanguage, langLabel, langMatches, type ToastPush } from '../components/ui'
+import { Badge, Card, Empty, ErrorBox, Spinner, Pager, PageHead, baseName, hasLanguage, isAbnormal, langLabel, langMatches, type ToastPush } from '../components/ui'
 import { useUrlQuery } from '../hooks/useUrlQuery'
 
 type StatusFilter = 'all' | 'missing_any' | 'missing_zh' | 'has_subtitle' | 'embedded' | 'external' | 'needs_attention'
@@ -156,7 +156,7 @@ function VideoRow({ video, langs, selected, focused, onToggle, push, onChanged }
   const hasEmbedded = (l: string) => embeddedLangs.some((e) => langMatches(e, l))
   const statusTone = video.status === 'has_subtitle' ? 'ok'
     : video.status === 'embedded_subtitle' ? 'ok'
-      : video.status === 'needs_attention' || video.status === 'failed' ? 'error'
+      : isAbnormal(video) ? 'error'
         : isMissing(video) ? 'warn' : 'muted'
 
   return (

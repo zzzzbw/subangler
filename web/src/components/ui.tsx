@@ -101,6 +101,11 @@ export function langMatches(code: string, lang: string): boolean {
   return false
 }
 
+/** 字幕异常：自动下载彻底失败的剧集（needs_attention / failed）。 */
+export function isAbnormal(video: Video): boolean {
+  return video.status === 'needs_attention' || video.status === 'failed'
+}
+
 /** 视频是否拥有某语言字幕：外挂字幕文件 或 内嵌字幕轨任一命中即算有。 */
 export function hasLanguage(video: Video, lang: string): boolean {
   if (video.subtitles.some((s) => langMatches(s.language, lang))) return true
