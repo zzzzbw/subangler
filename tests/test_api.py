@@ -119,75 +119,34 @@ def test_reveal_secret_returns_plaintext(client):
     assert resp.status_code == 400
 
 
-def test_test_connection_assrt_uses_quota_endpoint(client, monkeypatch):
-    import subangler.api.routes.config as cfg_routes
-
-    class _Resp:
-        status_code = 200
-        text = '{"status":0,"user":{"result":"succeed","quota":20}}'
-
-        def json(self):
-            return {"status": 0, "user": {"result": "succeed", "quota": 20}}
+def test_test_connection_uses_shared_probe(client, monkeypatch):
+    """设置页测试入口与字幕源页、系统自检共用 probe_provider。"""
+    from subangler.providers.custom.assrt import AssrtProvider
 
     captured = {}
 
-    def fake_get(url, headers=None, timeout=None):
-        captured["url"] = url
-        captured["headers"] = headers
-        return _Resp()
+    def fake_check(self):
+        captured["token"] = self.token
+        return True, "连接正常，剩余配额 20"
 
-    monkeypatch.setattr(cfg_routes.httpx, "get", fake_get)
-    client.post("/api/auth/login", json={"username": "admin", "password": "test-password-123"})
-    resp = client.post("/api/config/test-connection", json={"provider": "assrt", "token": "my-token"})
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["ok"] is True
-    assert captured["url"].endswith("/v1/user/quota")
-    assert captured["headers"]["Authorization"] == "Bearer my-token"
-    assert "配额" in body["detail"]
-
-
-def test_test_connection_falls_back_to_saved_credential(client, monkeypatch):
-    """凭证掩码状态下前端不传明文，后端应回退用库中已保存凭证探测。"""
-    import subangler.api.routes.config as cfg_routes
-
-    class _Resp:
-        status_code = 200
-        text = '{"status":0,"user":{"result":"succeed","quota":20}}'
-
-        def json(self):
-            return {"status": 0, "user": {"result": "succeed", "quota": 20}}
-
-    captured = {}
-
-    def fake_get(url, headers=None, timeout=None):
-        captured["headers"] = headers
-        return _Resp()
-
-    monkeypatch.setattr(cfg_routes.httpx, "get", fake_get)
+    monkeypatch.setattr(AssrtProvider, "check_connection", fake_check)
     client.post("/api/auth/login", json={"username": "admin", "password": "test-password-123"})
     client.patch("/api/config", json={"values": {"credentials.assrt_token": "saved-token-abc"}})
 
-    # 不传 token：模拟未点「显示」时前端只发 provider 的场景
     resp = client.post("/api/config/test-connection", json={"provider": "assrt"})
     assert resp.status_code == 200
     assert resp.json()["ok"] is True
-    assert captured["headers"]["Authorization"] == "Bearer saved-token-abc"
-
-    # SubDL 同样回退到已保存的 api_key
-    client.patch("/api/config", json={"values": {"credentials.subdl_api_key": "saved-key-xyz"}})
-    resp = client.post("/api/config/test-connection", json={"provider": "subdl"})
-    assert resp.status_code == 200
-    assert resp.json()["ok"] is True
-    assert captured["headers"]["X-Api-Key"] == "saved-key-xyz"
+    assert "配额" in resp.json()["detail"]
+    assert captured["token"] == "saved-token-abc"
 
 
-def test_test_connection_without_credential_returns_400(client, monkeypatch):
-    """既没传明文也没保存凭证时应明确报 400，而不是发出空凭证请求。"""
+def test_test_connection_without_credential_returns_failure(client):
+    """缺少凭证时明确返回失败说明，不发起空凭证请求。"""
     client.post("/api/auth/login", json={"username": "admin", "password": "test-password-123"})
     resp = client.post("/api/config/test-connection", json={"provider": "assrt"})
-    assert resp.status_code == 400
-    assert "凭证为空" in resp.json()["detail"]
+    assert resp.status_code == 200
+    assert resp.json()["ok"] is False
+    assert "未配置凭证" in resp.json()["detail"]
 
 
 def test_library_crud_with_per_library_scan_config(client):
@@ -340,6 +299,27 @@ def test_delete_library_cascades_dependents(client):
         assert s.execute(select(Subtitle)).scalars().all() == []
         assert s.execute(select(CandidateRow)).scalars().all() == []
         assert s.execute(select(DecisionLog)).scalars().all() == []
+
+
+def test_provider_test_does_not_accumulate_failures(client, monkeypatch):
+    """手动点「测试」失败不应累计熔断计数。"""
+    import subangler.api.routes.providers as providers_routes
+    from subangler.config import get_config_store
+    from subangler.core.quota import QuotaManager
+
+    monkeypatch.setattr(
+        providers_routes, "probe_provider", lambda name: (False, "模拟失败"),
+    )
+    client.post("/api/auth/login", json={"username": "admin", "password": "test-password-123"})
+    for _ in range(10):
+        resp = client.post("/api/providers/assrt/test")
+        assert resp.status_code == 200
+        assert resp.json()["ok"] is False
+
+    quota = QuotaManager(str(get_config_store().db_path))
+    health = {row["provider"]: row for row in quota.all_health()}
+    assert health.get("assrt", {}).get("fail_count", 0) == 0
+    quota.engine.dispose()
 
 
 def test_requests_reuse_single_task_context(client):

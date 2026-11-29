@@ -4,14 +4,12 @@ from __future__ import annotations
 
 from typing import Any
 
-import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from ... import __version__
 from ...auth import require_user
 from ...config import DEFAULTS, ConfigError, get_config_store
-from ...doctor import probe_flaresolverr
+from ...doctor import probe_flaresolverr, probe_provider
 
 router = APIRouter(prefix="/api/config", tags=["config"], dependencies=[Depends(require_user)])
 
@@ -110,56 +108,6 @@ def test_flaresolverr(payload: TestFlareSolverrRequest) -> dict[str, Any]:
 
 @router.post("/test-connection")
 def test_connection(payload: TestConnectionRequest) -> dict[str, Any]:
-    """用传入凭证做一次最小请求，不写库。
-
-    未传凭证时回退读取已保存配置：前端凭证掩码状态下（未点「显示」）也能直接测试，
-    且避免把明文暴露到浏览器。
-    """
-    store = get_config_store()
-    assrt_base = str(store.get("providers.assrt_base_url") or "https://api.assrt.net").rstrip("/")
-    subdl_base = str(store.get("providers.subdl_base_url") or "https://api.subdl.com").rstrip("/")
-    api_key = (payload.api_key or "").strip()
-    token = (payload.token or "").strip()
-    saved_keys = {
-        "opensubtitles_com": "credentials.opensubtitles_api_key",
-        "subdl": "credentials.subdl_api_key",
-        "assrt": "credentials.assrt_token",
-    }
-    if payload.provider not in saved_keys:
-        raise HTTPException(status_code=400, detail=f"不支持的 Provider: {payload.provider}")
-    # 掩码状态下前端不传明文 -> 用库中已保存凭证探测。
-    if payload.provider == "assrt" and not token:
-        token = str(store.get_secret(saved_keys[payload.provider]) or "").strip()
-    elif payload.provider != "assrt" and not api_key:
-        api_key = str(store.get_secret(saved_keys[payload.provider]) or "").strip()
-    # ASSRT 官方文档只有 /v1/user/quota，没有 /v1/user/info；认证支持 Authorization: Bearer。
-    endpoints = {
-        "opensubtitles_com": ("https://api.opensubtitles.com/api/v1/languages", "Api-Key", api_key),
-        "subdl": (f"{subdl_base}/api/v1/languages", "X-Api-Key", api_key),
-        "assrt": (f"{assrt_base}/v1/user/quota", "Authorization", f"Bearer {token}" if token else ""),
-    }
-    url, header_name, credential = endpoints[payload.provider]
-    if not credential:
-        raise HTTPException(status_code=400, detail="凭证为空")
-    headers = {"User-Agent": f"subangler/{__version__}", header_name: credential}
-    try:
-        resp = httpx.get(url, headers=headers, timeout=12)
-    except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "status_code": None, "detail": str(exc)}
-
-    ok = resp.status_code == 200
-    detail = "连接成功"
-    if payload.provider == "assrt":
-        try:
-            data = resp.json()
-        except ValueError:
-            data = {}
-        status = data.get("status", 0)
-        ok = ok and status == 0
-        if not ok:
-            detail = str(data.get("errmsg") or resp.text[:200] or f"ASSRT 返回 status={status}")
-        elif data.get("user", {}).get("quota") is not None:
-            detail = f"连接成功，剩余配额 {data['user']['quota']}"
-    elif not ok:
-        detail = resp.text[:200]
-    return {"ok": ok, "status_code": resp.status_code, "detail": detail}
+    """字幕源连接测试；与系统自检、字幕源页测试按钮共用 probe_provider()。"""
+    ok, detail = probe_provider(payload.provider)
+    return {"ok": ok, "status_code": None, "detail": detail}

@@ -12,9 +12,7 @@ from pydantic import BaseModel
 from sqlalchemy import desc, func, select
 
 from ...auth import require_user
-from ...config import get_config_store
 from ...core.models import DecisionLog, Job
-from ...core.quota import QuotaManager
 from ...worker.tasks import TaskContext
 from ..deps import get_ctx
 
@@ -132,10 +130,3 @@ async def job_events(job_id: int, ctx: TaskContext = Depends(get_ctx)) -> Stream
 
     return StreamingResponse(gen(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
-
-
-@router.get("/providers/health")
-def providers_health() -> dict:
-    store = get_config_store()
-    quota = QuotaManager(str(store.db_path))
-    return {"items": quota.all_health()}

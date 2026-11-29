@@ -165,14 +165,8 @@ def update_provider(name: str, payload: ProviderUpdate) -> dict:
 
 @router.post("/{name}/test")
 def test_provider(name: str) -> dict:
-    """对单个源做连接测试；探测逻辑与系统自检共用 probe_provider()。"""
-    store = get_config_store()
-    quota = _quota()
-    ok, message = probe_provider(name, store=store, quota=quota)
-    if ok:
-        quota.record_success(name)
-    else:
-        quota.record_failure(name, message)
+    """对单个源做连接测试；手动测试不影响生产熔断计数。"""
+    ok, message = probe_provider(name)
     return {"ok": ok, "message": message}
 
 
