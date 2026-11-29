@@ -8,7 +8,7 @@ P2 去重与清理（T16–T23）、P3 文档同步。
 
 - **T01** 界面验证脚本 `web/ui_verify.mjs` 改为从 `UI_VERIFY_PASSWORD` / `UI_VERIFY_USERNAME` 读取凭证，不再硬编码密码；`web/package.json` 声明 `playwright-core` 依赖。
 - **T02** 健康检查鉴权改为精确放行 `/api/health`，带 `?probe_providers=` 探测参数时强制鉴权，修复前缀放行漏洞。
-- **T03** 冒烟脚本 `verify_m0.sh` 的环境变量名修正（经检查无需额外改动）。
+- **T03** `.env.example` 与 `scripts/verify_m0.sh` 的管理员用户名变量名修正为 `ADMIN_USERNAME`（与 T05 同一提交）。
 
 ## P1 · 配置与硬编码
 
