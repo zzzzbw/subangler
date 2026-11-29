@@ -3,17 +3,9 @@ import { useNavigate } from 'react-router-dom'
 import { api } from '../api'
 import type { Library } from '../types'
 import { Badge, Card, Empty, ErrorBox, PageHead, Spinner, type ToastPush } from '../components/ui'
-import FolderPicker from '../components/FolderPicker'
+import { LibraryFormFields, type LibraryFormState } from '../components/LibraryFormFields'
 
-type FormState = {
-  root_path: string
-  name: string
-  scan_cron: string
-  scan_depth: number
-  exclude_text: string
-}
-
-const emptyForm = (): FormState => ({
+const emptyForm = (): LibraryFormState => ({
   root_path: '', name: '', scan_cron: '0 3 * * *', scan_depth: 3, exclude_text: '',
 })
 
@@ -25,10 +17,10 @@ export default function Libraries({ push }: { push: ToastPush }) {
   const [libs, setLibs] = useState<Library[] | null>(null)
   const [error, setError] = useState('')
   const [showForm, setShowForm] = useState(false)
-  const [form, setForm] = useState<FormState>(emptyForm)
+  const [form, setForm] = useState<LibraryFormState>(emptyForm)
   const [scanning, setScanning] = useState<number | null>(null)
   const [editing, setEditing] = useState<number | null>(null)
-  const [editForm, setEditForm] = useState<FormState>(emptyForm)
+  const [editForm, setEditForm] = useState<LibraryFormState>(emptyForm)
   const [saving, setSaving] = useState(false)
   const navigate = useNavigate()
 
@@ -106,31 +98,8 @@ export default function Libraries({ push }: { push: ToastPush }) {
       {showForm && (
         <Card title="添加媒体库">
           <form onSubmit={create} className="form-grid">
-            <label className="field full">
-              <span>根目录路径 <em>可手动输入，也可点「浏览」选择服务端目录</em></span>
-              <FolderPicker value={form.root_path} onChange={(v) => setForm({ ...form, root_path: v })}
-                placeholder="/media/tvshows 或 Y:/tv/欧美剧" />
-            </label>
-            <label className="field">
-              <span>名称</span>
-              <input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="选填，如 欧美剧" />
-            </label>
-            <label className="field">
-              <span>扫盘时间（cron）</span>
-              <input value={form.scan_cron} onChange={(e) => setForm({ ...form, scan_cron: e.target.value })}
-                placeholder="0 3 * * *" />
-            </label>
-            <label className="field">
-              <span>扫描深度 <em>1 = 仅根目录</em></span>
-              <input type="number" min={1} max={20} value={form.scan_depth}
-                onChange={(e) => setForm({ ...form, scan_depth: Number(e.target.value) })} />
-            </label>
-            <label className="field full">
-              <span>排除规则 <em>glob 风格，每行一条或逗号分隔，如 *sample*、*/@eaDir/*</em></span>
-              <textarea rows={3} value={form.exclude_text}
-                onChange={(e) => setForm({ ...form, exclude_text: e.target.value })}
-                placeholder={"*sample*\n*/@eaDir/*\n*.nfo"} />
-            </label>
+            <LibraryFormFields form={form}
+              onChange={(field, value) => setForm((prev) => ({ ...prev, [field]: value }))} />
             <div className="full form-actions">
               <button type="submit" className="btn btn-primary">添加</button>
             </div>
@@ -171,32 +140,8 @@ export default function Libraries({ push }: { push: ToastPush }) {
                   <div className="lib-edit">
                     <div className="credential-hint">配置仅对当前媒体库生效，保存后下次扫描按新规则执行。</div>
                     <div className="form-grid">
-                      <label className="field full">
-                        <span>根目录路径 <em>可手动输入，也可点「浏览」选择服务端目录</em></span>
-                        <FolderPicker value={editForm.root_path}
-                          onChange={(v) => setEditForm({ ...editForm, root_path: v })}
-                          placeholder="/media/tvshows 或 Y:/tv/欧美剧" />
-                      </label>
-                      <label className="field">
-                        <span>名称</span>
-                        <input value={editForm.name} onChange={(e) => setEditForm({ ...editForm, name: e.target.value })} />
-                      </label>
-                      <label className="field">
-                        <span>扫盘时间（cron）</span>
-                        <input value={editForm.scan_cron} onChange={(e) => setEditForm({ ...editForm, scan_cron: e.target.value })}
-                          placeholder="0 3 * * *" />
-                      </label>
-                      <label className="field">
-                        <span>扫描深度 <em>1 = 仅根目录</em></span>
-                        <input type="number" min={1} max={20} value={editForm.scan_depth}
-                          onChange={(e) => setEditForm({ ...editForm, scan_depth: Number(e.target.value) })} />
-                      </label>
-                      <label className="field full">
-                        <span>排除规则 <em>glob 风格，每行一条或逗号分隔</em></span>
-                        <textarea rows={3} value={editForm.exclude_text}
-                          onChange={(e) => setEditForm({ ...editForm, exclude_text: e.target.value })}
-                          placeholder={"*sample*\n*/@eaDir/*\n*.nfo"} />
-                      </label>
+                      <LibraryFormFields form={editForm}
+                        onChange={(field, value) => setEditForm((prev) => ({ ...prev, [field]: value }))} />
                     </div>
                     <div className="credential-actions">
                       <button className="btn btn-sm btn-primary" onClick={() => saveEdit(lib)} disabled={saving}>

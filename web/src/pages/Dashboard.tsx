@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api } from '../api'
 import type { Video, ProviderItem, HealthReport } from '../types'
-import { Badge, Card, Dot, Empty, ErrorBox, PageHead, Spinner, baseName, humanizeReason, usePolling, type ToastPush } from '../components/ui'
+import { Badge, Card, CheckList, Dot, Empty, ErrorBox, PageHead, Spinner, baseName, usePolling, type ToastPush } from '../components/ui'
 
 type VideoStats = {
   total: number; has_subtitle: number; needs_attention: number; embedded: number;
@@ -83,16 +83,7 @@ export default function Dashboard({ push }: { push: ToastPush }) {
                 <span><Dot tone="warn" /> {health.summary.warn} 警告</span>
                 <span><Dot tone="error" /> {health.summary.fail} 失败</span>
               </div>
-              <div className="check-list">
-                {health.checks.filter((c) => c.status !== 'ok').slice(0, 5).map((c) => (
-                  <div key={c.name} className="check-row">
-                    <Dot tone={c.status} />
-                    <span className="check-name">{c.name}</span>
-                    <span className="check-detail">{humanizeReason(c.detail)}</span>
-                  </div>
-                ))}
-                {health.checks.every((c) => c.status === 'ok') && <Empty text="全部检查通过" />}
-              </div>
+              <CheckList checks={health.checks.filter((c) => c.status !== 'ok').slice(0, 5)} humanizeDetail />
             </>
           )}
         </Card>

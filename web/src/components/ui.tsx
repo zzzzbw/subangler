@@ -1,6 +1,6 @@
 // 通用 UI 小组件：徽标、状态点、卡片、加载/空态、Toast。
 import { useEffect, useState, type ReactNode } from 'react'
-import type { Video } from '../types'
+import type { HealthCheck, Video } from '../types'
 
 export function Badge({ children, tone = 'default', title }: { children: ReactNode; tone?: string; title?: string }) {
   return <span className={`badge badge-${tone}`} title={title}>{children}</span>
@@ -123,6 +123,28 @@ const LANG_SHORT: Record<string, string> = {
 export function langLabel(code: string, short = false): string {
   const map = short ? LANG_SHORT : LANG_LONG
   return map[code] || code
+}
+
+/** 系统自检列表：状态点 + 检查名 + 详情 + 可选建议。 */
+export function CheckList({ checks, showFix = false, humanizeDetail = false }: {
+  checks: HealthCheck[]
+  showFix?: boolean
+  /** Dashboard 首屏对详情做人话化处理；设置页展示原文。 */
+  humanizeDetail?: boolean
+}) {
+  if (checks.length === 0) return <Empty text="全部检查通过" />
+  return (
+    <div className="check-list">
+      {checks.map((c) => (
+        <div key={c.name} className="check-row">
+          <Dot tone={c.status} />
+          <span className="check-name">{c.name}</span>
+          <span className="check-detail">{humanizeDetail ? humanizeReason(c.detail) : (c.detail || '—')}</span>
+          {showFix && c.fix && <span className="check-fix">建议: {c.fix}</span>}
+        </div>
+      ))}
+    </div>
+  )
 }
 
 /** 页面页头：标题 + 副标题 + 右侧操作区。 */

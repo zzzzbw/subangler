@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { api } from '../api'
 import type { ConfigItem, ConfigAuditItem, HealthReport, ProviderItem } from '../types'
-import { Badge, Card, Dot, Empty, ErrorBox, PageHead, Spinner, type ToastPush } from '../components/ui'
+import { Badge, Card, CheckList, Empty, ErrorBox, PageHead, Spinner, type ToastPush } from '../components/ui'
 import { useRevealSecret } from '../hooks/useRevealSecret'
 
 type Group = { key: string; label: string; icon: string; match: (k: string) => boolean }
@@ -166,18 +166,7 @@ export default function Settings({ push }: { push: ToastPush }) {
           </Card>
 
           <Card title="系统自检" subtitle="依赖、权限、网络与凭证连通性">
-            {!health ? <Spinner /> : (
-              <div className="check-list">
-                {health.checks.map((c) => (
-                  <div key={c.name} className="check-row">
-                    <Dot tone={c.status} />
-                    <span className="check-name">{c.name}</span>
-                    <span className="check-detail">{c.detail || '—'}</span>
-                    {c.fix && <span className="check-fix">建议: {c.fix}</span>}
-                  </div>
-                ))}
-              </div>
-            )}
+            {!health ? <Spinner /> : <CheckList checks={health.checks} showFix />}
           </Card>
 
           <Card title="修改密码">
