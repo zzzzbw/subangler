@@ -24,8 +24,9 @@ from ...core.provider_base import (
     DownloadedSubtitle,
     ProviderAdapter,
     ProviderError,
-    UnifiedScorer,
+    ScoredClientMixin,
     extract_subtitle_from_archive,
+    video_query,
 )
 
 _CAPTCHA_MARKERS = ("验证码", "captcha", "recaptcha", "geetest", "访问验证", "人机验证", "安全验证")
@@ -79,7 +80,7 @@ def parse_detail_html(html: str, base_url: str) -> list[dict[str, str]]:
     return links
 
 
-class ZimukuProvider(ProviderAdapter):
+class ZimukuProvider(ProviderAdapter, ScoredClientMixin):
     name = "zimuku"
     display_name = "Zimuku"
     languages = frozenset({"zh"})
@@ -97,9 +98,7 @@ class ZimukuProvider(ProviderAdapter):
         self.cookies = cookies.strip()
         self.flaresolverr_url = normalize_flaresolverr_url(flaresolverr_url)
         self.quota = quota
-        self._client = client or httpx.Client(timeout=timeout, follow_redirects=True)
-        self._owns_client = client is None
-        self.scorer = UnifiedScorer()
+        self._init_client(timeout, client)
 
     def _headers(self) -> dict[str, str]:
         headers = {"User-Agent": f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) subangler/{__version__}"}
@@ -184,15 +183,4 @@ class ZimukuProvider(ProviderAdapter):
 
     @staticmethod
     def _video_query(video: dict[str, Any]) -> str:
-        name = str(video.get("name") or "").rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
-        for ext in (".mkv", ".mp4", ".avi", ".ts", ".mov", ".rmvb"):
-            if name.lower().endswith(ext):
-                name = name[: -len(ext)]
-        return name
-
-    def __del__(self) -> None:  # pragma: no cover
-        if getattr(self, "_owns_client", False):
-            try:
-                self._client.close()
-            except Exception:
-                pass
+        return video_query(video)

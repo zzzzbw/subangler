@@ -22,13 +22,13 @@ from ...core.provider_base import (
     ProviderAdapter,
     ProviderError,
     QuotaExceeded,
-    UnifiedScorer,
+    ScoredClientMixin,
     extract_subtitle_from_archive,
 )
 from ...core.quota import QuotaManager
 
 
-class SubdlProvider(ProviderAdapter):
+class SubdlProvider(ProviderAdapter, ScoredClientMixin):
     name = "subdl"
     display_name = "SubDL"
     languages = frozenset({"en", "zh", "ja", "ko", "fr", "de", "es"})
@@ -44,9 +44,7 @@ class SubdlProvider(ProviderAdapter):
         self.api_key = api_key.strip()
         self.base_url = base_url.rstrip("/")
         self.quota = quota
-        self._client = client or httpx.Client(timeout=timeout, follow_redirects=True)
-        self._owns_client = client is None
-        self.scorer = UnifiedScorer()
+        self._init_client(timeout, client)
         self._last_quota: dict[str, Any] = {}
 
     def _headers(self) -> dict[str, str]:
@@ -175,12 +173,6 @@ class SubdlProvider(ProviderAdapter):
         except ProviderError:
             return {}
 
-    def __del__(self) -> None:  # pragma: no cover
-        if getattr(self, "_owns_client", False):
-            try:
-                self._client.close()
-            except Exception:
-                pass
 
 
 def _to_float(value: Any) -> float | None:

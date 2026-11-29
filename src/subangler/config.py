@@ -26,13 +26,13 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
-    create_engine,
     delete,
-    event,
     func,
     select,
 )
 from sqlalchemy.orm import declarative_base, sessionmaker
+
+from .core.db import make_engine
 
 Base = declarative_base()
 
@@ -200,19 +200,7 @@ class ConfigStore:
         self._lock = threading.RLock()
         self._version = 0
 
-        self._engine = create_engine(
-            f"sqlite:///{self.db_path}",
-            connect_args={"check_same_thread": False, "timeout": 30},
-        )
-
-        @event.listens_for(self._engine, "connect")
-        def _set_sqlite_pragmas(dbapi_conn, _):  # type: ignore[no-untyped-def]
-            cur = dbapi_conn.cursor()
-            cur.execute("PRAGMA journal_mode=WAL")
-            cur.execute("PRAGMA busy_timeout=30000")
-            cur.execute("PRAGMA foreign_keys=ON")
-            cur.close()
-
+        self._engine = make_engine(self.db_path)
         self._Session = sessionmaker(bind=self._engine, expire_on_commit=False)
         Base.metadata.create_all(self._engine)
 

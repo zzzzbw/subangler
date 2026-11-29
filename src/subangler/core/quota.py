@@ -9,35 +9,21 @@ from __future__ import annotations
 import threading
 import time
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import create_engine, event, select
+from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
+from .db import make_engine, utcnow_naive as _now
 from .models import Base, ProviderHealth, QuotaLedger as LedgerRow, ensure_schema
-
-
-def _now() -> datetime:
-    """naive UTC，与 SQLite DateTime 列一致。"""
-    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 class QuotaManager:
     """线程安全的配额/限速/熔断管理器。"""
 
     def __init__(self, db_path: str, default_cooldown_minutes: int = 120, failure_threshold: int = 3):
-        self.engine = create_engine(
-            f"sqlite:///{db_path}", connect_args={"check_same_thread": False, "timeout": 30}
-        )
-
-        @event.listens_for(self.engine, "connect")
-        def _pragmas(conn, _):  # type: ignore[no-untyped-def]
-            cur = conn.cursor()
-            cur.execute("PRAGMA journal_mode=WAL")
-            cur.execute("PRAGMA busy_timeout=30000")
-            cur.close()
-
+        self.engine = make_engine(db_path)
         self.SessionLocal = sessionmaker(bind=self.engine, expire_on_commit=False)
         Base.metadata.create_all(self.engine)
         ensure_schema(self.engine)

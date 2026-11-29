@@ -11,13 +11,13 @@ from fastapi.testclient import TestClient
 
 from subangler.auth import AuthManager, init_auth_from_config, set_auth_manager
 from subangler.config import ConfigStore, reset_config_store
-from subangler.core.models import Base, CandidateRow, Job, MediaLibrary, Subtitle, Video
+from subangler.core.db import make_engine
+from subangler.core.models import Base, CandidateRow, Job, MediaLibrary, Subtitle, Video, ensure_schema
 from subangler.core.orchestrator import DownloadOrchestrator, OrchestratorConfig
 from subangler.core.provider_base import Candidate, DownloadedSubtitle, ProviderAdapter, ProviderError, UnifiedScorer
 from subangler.core.quota import QuotaManager
 from subangler.core.subliminal_adapter import SubliminalKernel
 from subangler.worker.tasks import TaskContext
-from subangler.worker.tasks import make_engine
 
 from sqlalchemy.orm import sessionmaker
 
@@ -158,6 +158,8 @@ def api_env(tmp_path):
         cfgmod._store = store
 
     engine = make_engine(str(db))
+    Base.metadata.create_all(engine)
+    ensure_schema(engine)
     AuthManager(db_path=str(db), session_hours=168).ensure_admin("admin", "pass12345")
     mgr = AuthManager(db_path=str(db))
     set_auth_manager(mgr)

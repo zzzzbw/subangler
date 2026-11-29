@@ -22,12 +22,30 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+import httpx
 from guessit import guessit
 
 logger = logging.getLogger(__name__)
 
 # 全系统唯一的字幕扩展名白名单（各 Provider 与 API 共用）。
 SUBTITLE_EXTENSIONS = {".srt", ".ass", ".ssa", ".vtt", ".sub", ".smi"}
+VIDEO_FILE_EXTENSIONS = (".mkv", ".mp4", ".avi", ".ts", ".mov", ".rmvb", ".wmv")
+
+
+def video_query(video: dict[str, Any]) -> str:
+    """统一的搜索关键字：取文件名（去扩展名），命中率高于纯标题。"""
+    name = str(video.get("name") or "").rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
+    for ext in VIDEO_FILE_EXTENSIONS:
+        if name.lower().endswith(ext):
+            return name[: -len(ext)]
+    return name
+
+
+def first_episode(value: Any) -> Any:
+    """guessit 多集返回列表，统一取首集。"""
+    if isinstance(value, (list, tuple)):
+        return value[0] if value else None
+    return value
 
 
 class ProviderError(RuntimeError):
@@ -128,6 +146,22 @@ def _json_loads(raw: str | None) -> dict[str, Any]:
         return {}
 
 
+class ScoredClientMixin:
+    """自建 Provider 共用的 httpx 客户端与评分器生命周期。"""
+
+    def _init_client(self, timeout: float, client: httpx.Client | None) -> None:
+        self._client = client or httpx.Client(timeout=timeout, follow_redirects=True)
+        self._owns_client = client is None
+        self.scorer = UnifiedScorer()
+
+    def __del__(self) -> None:  # pragma: no cover
+        if getattr(self, "_owns_client", False):
+            try:
+                self._client.close()
+            except Exception:
+                pass
+
+
 class ProviderAdapter(ABC):
     """字幕源适配器基类。所有方法同步；async_* 提供默认线程池包装。"""
 
@@ -218,11 +252,7 @@ class UnifiedScorer:
         want_season = video.get("season")
         want_episode = video.get("episode")
         got_season = info.get("season")
-        got_episodes = info.get("episode")
-        if isinstance(got_episodes, (list, tuple)):
-            got_episode = got_episodes[0] if got_episodes else None
-        else:
-            got_episode = got_episodes
+        got_episode = first_episode(info.get("episode"))
 
         want_season_i, got_season_i = _safe_int(want_season), _safe_int(got_season)
         want_episode_i, got_episode_i = _safe_int(want_episode), _safe_int(got_episode)

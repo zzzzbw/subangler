@@ -12,35 +12,20 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-from sqlalchemy import create_engine, event, select, update
+from sqlalchemy import select, update
 from sqlalchemy.orm import sessionmaker
 
 from ..config import ConfigStore
+from ..core.db import make_engine, utcnow_naive
 from ..core.models import Base, CandidateRow, DecisionLog, Job, MediaLibrary, Subtitle, Video, ensure_schema
 from ..core.orchestrator import DownloadOutcome, DownloadOrchestrator, OrchestratorConfig
-from ..core.quota import QuotaManager, _now as utcnow_naive
+from ..core.quota import QuotaManager
 from ..core.subliminal_adapter import SubliminalKernel
 from ..providers.custom.factory import build_custom_providers
 
 logger = logging.getLogger(__name__)
 
 ProgressCB = Callable[[int, str], None]
-
-
-def make_engine(db_path: str):
-    engine = create_engine(f"sqlite:///{db_path}", connect_args={"check_same_thread": False, "timeout": 30})
-
-    @event.listens_for(engine, "connect")
-    def _pragmas(conn, _):  # type: ignore[no-untyped-def]
-        cur = conn.cursor()
-        cur.execute("PRAGMA journal_mode=WAL")
-        cur.execute("PRAGMA busy_timeout=30000")
-        cur.execute("PRAGMA foreign_keys=ON")
-        cur.close()
-
-    Base.metadata.create_all(engine)
-    ensure_schema(engine)
-    return engine
 
 
 @dataclass
@@ -50,6 +35,8 @@ class TaskContext:
 
     def __post_init__(self) -> None:
         self.engine = make_engine(self.db_path)
+        Base.metadata.create_all(self.engine)
+        ensure_schema(self.engine)
         self.SessionLocal = sessionmaker(bind=self.engine, expire_on_commit=False)
         self.quota = QuotaManager(self.db_path)
 

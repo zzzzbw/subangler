@@ -21,14 +21,17 @@ import httpx
 from guessit import guessit
 
 from ...core.provider_base import (
+    SUBTITLE_EXTENSIONS,
     Candidate,
     CaptchaError,
     DownloadedSubtitle,
     ProviderAdapter,
     ProviderError,
     QuotaExceeded,
-    SUBTITLE_EXTENSIONS,
-    UnifiedScorer,
+    ScoredClientMixin,
+    _safe_int,
+    first_episode,
+    video_query,
 )
 from ...core.quota import QuotaManager
 
@@ -49,16 +52,7 @@ _FILE_LANG_TOKENS = {
 _LANG_TOKEN_RE = re.compile(r"[a-z0-9]+")
 
 
-def _safe_int(value: Any) -> int | None:
-    if value is None or value == "":
-        return None
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return None
-
-
-class AssrtProvider(ProviderAdapter):
+class AssrtProvider(ProviderAdapter, ScoredClientMixin):
     name = "assrt"
     display_name = "ASSRT 伪射手"
     languages = frozenset({"zh", "en"})
@@ -76,9 +70,7 @@ class AssrtProvider(ProviderAdapter):
         self.base_url = base_url.rstrip("/")
         self.quota = quota
         self.rate_limit = rate_limit
-        self._client = client or httpx.Client(timeout=timeout, follow_redirects=True)
-        self._owns_client = client is None
-        self.scorer = UnifiedScorer()
+        self._init_client(timeout, client)
 
     def _request(self, path: str, params: dict[str, Any]) -> dict[str, Any]:
         if not self.token:
@@ -112,13 +104,7 @@ class AssrtProvider(ProviderAdapter):
     @staticmethod
     def _video_query(video: dict[str, Any]) -> str:
         """用文件名（去扩展名）搜索，命中率高于纯标题。"""
-        name = video.get("name") or ""
-        stem = name.rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
-        for ext in (".mkv", ".mp4", ".avi", ".ts", ".mov", ".rmvb", ".wmv"):
-            if stem.lower().endswith(ext):
-                stem = stem[: -len(ext)]
-                break
-        return stem
+        return video_query(video)
 
     @staticmethod
     def _language_ok(sub: dict[str, Any], language: str) -> bool:
@@ -234,11 +220,7 @@ class AssrtProvider(ProviderAdapter):
         except Exception:  # noqa: BLE001 - guessit 对异常文件名可能抛错
             return ("raw", filename.lower())
         season = info.get("season")
-        episodes = info.get("episode")
-        if isinstance(episodes, (list, tuple)):
-            episode = episodes[0] if episodes else None
-        else:
-            episode = episodes
+        episode = first_episode(info.get("episode"))
         if season is None and episode is None:
             return ("raw", filename.lower())
         return ("ep", season, episode)
@@ -315,10 +297,3 @@ class AssrtProvider(ProviderAdapter):
             return {"remaining": (data.get("user") or {}).get("quota")}
         except ProviderError:
             return {}
-
-    def __del__(self) -> None:  # pragma: no cover
-        if getattr(self, "_owns_client", False):
-            try:
-                self._client.close()
-            except Exception:
-                pass

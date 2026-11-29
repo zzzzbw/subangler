@@ -8,20 +8,16 @@ from __future__ import annotations
 
 import os
 import secrets
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 from typing import Any
 
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError, VerificationError
 from fastapi import Cookie, Depends, HTTPException, Request, status
-from sqlalchemy import Boolean, Column, DateTime, Integer, String, create_engine, event, func, select
+from sqlalchemy import Boolean, Column, DateTime, Integer, String, func, select
 from sqlalchemy.orm import declarative_base, sessionmaker
 
-
-def _utcnow_naive() -> datetime:
-    """naive UTC：SQLite DateTime 列不带时区，存储与比较需统一。"""
-    return datetime.now(timezone.utc).replace(tzinfo=None)
-
+from .core.db import make_engine, utcnow_naive as _utcnow_naive
 
 Base = declarative_base()
 _ph = PasswordHasher()
@@ -54,18 +50,7 @@ class AuthError(HTTPException):
 
 class AuthManager:
     def __init__(self, db_path: str, session_hours: int = 168):
-        self.engine = create_engine(
-            f"sqlite:///{db_path}",
-            connect_args={"check_same_thread": False, "timeout": 30},
-        )
-
-        @event.listens_for(self.engine, "connect")
-        def _pragmas(dbapi_conn, _):  # type: ignore[no-untyped-def]
-            cur = dbapi_conn.cursor()
-            cur.execute("PRAGMA journal_mode=WAL")
-            cur.execute("PRAGMA busy_timeout=30000")
-            cur.close()
-
+        self.engine = make_engine(db_path)
         self.SessionLocal = sessionmaker(bind=self.engine, expire_on_commit=False)
         self.session_hours = session_hours
         Base.metadata.create_all(self.engine)

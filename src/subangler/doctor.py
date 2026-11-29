@@ -15,9 +15,10 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import create_engine, text
+from sqlalchemy import text
 
 from .config import get_config_store, normalize_flaresolverr_url, normalize_provider_name
+from .core.db import make_engine
 
 OK = "ok"
 WARN = "warn"
@@ -120,7 +121,7 @@ def check_media_paths(report: DoctorReport) -> None:
     自检必须与扫描路径一致，避免两处脱节造成误报。
     """
     store = get_config_store()
-    engine = create_engine(f"sqlite:///{store.db_path}", connect_args={"check_same_thread": False, "timeout": 30})
+    engine = make_engine(store.db_path)
     try:
         with engine.connect() as conn:
             # 表可能尚未创建（首次启动/纯配置库），此时视为无媒体库。
