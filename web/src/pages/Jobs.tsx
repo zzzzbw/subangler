@@ -100,8 +100,8 @@ export default function Jobs({ push }: { push: ToastPush }) {
   // 逐集决策日志（provider_searched/scored/downloaded 等）没有 video_id，
   // 但按处理顺序紧跟在该集的 download_result 之前，因此用 download_result 作为分组边界。
   const EPISODE_STEPS = new Set([
-    'provider_searched', 'provider_search_failed', 'scored', 'downloaded',
-    'below_threshold', 'no_candidate', 'provider_throttled', 'save_failed', 'skip_existing',
+    'provider_searched', 'provider_search_failed', 'scored', 'selection', 'downloaded',
+    'download_failed', 'below_threshold', 'no_candidate', 'provider_throttled', 'save_failed', 'skip_existing',
   ])
   const globalLogs = otherDecisions.filter((d) => !EPISODE_STEPS.has(d.step))
   const episodeLogs = otherDecisions.filter((d) => EPISODE_STEPS.has(d.step))
@@ -314,10 +314,26 @@ interface ScoreItem { provider: string; score: number; winner: boolean; release?
 interface AnnotatedDecision extends Decision {
   lang?: string
   candidateList: ScoreItem[]
+  adoption?: Adoption | null
 }
 
-// 把 scored 行的候选明细展开：按分数降序，最高分标记胜出；去重同源自建候选，保留最有代表性的。
-function expandCandidates(d: Decision): ScoreItem[] {
+// 归一化源名：selection.provider 与候选 provider 可能大小写/别名不同（opensubtitles_com vs opensubtitlescom）。
+function normProvider(name: string): string {
+  return name.toLowerCase().replace(/[_-]/g, '')
+}
+
+// 真实选片结果：来自后端 selection 行（排序优先/评分优先都会记录）。
+interface Adoption { provider: string; score?: number | null; mode?: string }
+function findAdoption(rows: Decision[]): Adoption | null {
+  const row = [...rows].reverse().find((d) => d.step === 'selection' && d.provider)
+  if (!row?.provider) return null
+  const mode = (row.candidates as { mode?: string } | null)?.mode
+  return { provider: row.provider, score: row.score, mode }
+}
+
+// 把 scored 行的候选明细展开：按分数降序；采用标记以真实选片结果为准，
+// 没有 selection 行的历史日志才回退到「最高分即采用」。
+function expandCandidates(d: Decision, adoption: Adoption | null): ScoreItem[] {
   if (!Array.isArray(d.candidates)) return []
   type Draft = Omit<ScoreItem, 'winner'>
   const items: Draft[] = (d.candidates as Record<string, unknown>[]).map((c) => ({
@@ -333,6 +349,11 @@ function expandCandidates(d: Decision): ScoreItem[] {
     if (!prev || it.score > prev.score) best.set(it.provider, it)
   }
   const sorted = [...best.values()].sort((a, b) => b.score - a.score)
+  if (adoption) {
+    const target = normProvider(adoption.provider)
+    // 排序优先可能选中的不是最高分，按真实来源标记；同一源内取最高分那条。
+    return sorted.map((it) => ({ ...it, winner: normProvider(it.provider) === target }))
+  }
   const top = sorted[0]?.score ?? 0
   return sorted.map((it) => ({ ...it, winner: it.score === top }))
 }
@@ -340,15 +361,16 @@ function expandCandidates(d: Decision): ScoreItem[] {
 // 给决策行补语言与候选明细。系统固定为单中文：新日志 language 列为 zh，
 // 历史日志（language 为空）也统一按中文处理，不再做中英交替推断。
 function annotateDecisionRows(rows: Decision[]): AnnotatedDecision[] {
+  const adoption = findAdoption(rows)
   return rows.map((d) => {
-    const candidateList = d.step === 'scored' ? expandCandidates(d) : []
+    const candidateList = d.step === 'scored' ? expandCandidates(d, adoption) : []
     let lang: string | undefined = d.language || undefined
     if (!lang && d.step === 'scored' && Array.isArray(d.candidates)) {
       for (const c of d.candidates as Record<string, unknown>[]) {
         if (c.language) { lang = String(c.language); break }
       }
     }
-    return { ...d, lang: lang || 'zh', candidateList }
+    return { ...d, lang: lang || 'zh', candidateList, adoption }
   })
 }
 
@@ -362,6 +384,12 @@ function decisionReason(d: AnnotatedDecision): string {
       return typeof found === 'number' ? `找到 ${found} 个候选` : '搜索完成'
     }
     case 'scored': return d.candidateList.length > 0 ? '' : '无候选，未找到匹配字幕'
+    case 'selection': {
+      const mode = (d.candidates as { mode?: string } | null)?.mode
+      const policy = mode === 'order' ? '按字幕源顺序' : mode === 'score' ? '按最高评分' : ''
+      return d.provider ? `${policy ? policy + '，' : ''}采用 ${d.provider}${d.score != null ? `（${d.score}分）` : ''}` : ''
+    }
+    case 'download_failed': return d.reason ? '' : '下载字幕文件失败'
     case 'below_threshold': return '低于阈值 60，未采用'
     case 'no_candidate': return '所有字幕源均无候选'
     case 'downloaded': return '已保存字幕文件'
@@ -385,7 +413,10 @@ function DecisionRows({ rows }: { rows: AnnotatedDecision[] }) {
           </div>
           {d.step === 'scored' && d.candidateList.length > 0 && (
             <div className="score-detail">
-              <div className="score-detail-head">候选评分 · {d.candidateList.length} 个（阈值 60，按分数排序）</div>
+              <div className="score-detail-head">
+                候选评分 · {d.candidateList.length} 个（阈值 60，按分数排序）
+                {d.adoption?.mode === 'order' && <span className="score-adopt-note">· 排序优先：采用首个达标源，非最高分</span>}
+              </div>
               <div className="score-detail-list">
                 {d.candidateList.map((c, i) => (
                   <div key={i} className={`score-item ${c.winner ? 'winner' : ''}`}>
@@ -428,8 +459,8 @@ function splitPath(path: string): { name: string; dir: string } {
 function stepLabel(step: string): string {
   const map: Record<string, string> = {
     scan: '扫描完成', scan_file: '扫描文件', download_result: '下载详情', download_summary: '下载汇总',
-    refine: '元数据', search: '搜索', searched: '搜索完成', scored: '评分',
-    downloaded: '已下载', below_threshold: '评分不足', no_candidate: '无候选',
+    refine: '元数据', search: '搜索', searched: '搜索完成', scored: '评分', selection: '选片',
+    downloaded: '已下载', download_failed: '下载失败', below_threshold: '评分不足', no_candidate: '无候选',
     save_failed: '落盘失败', provider_throttled: '源熔断', skip_existing: '跳过已有',
   }
   return map[step] || step

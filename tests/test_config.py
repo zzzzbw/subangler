@@ -32,6 +32,7 @@ def test_default_values(store):
         with pytest.raises(ConfigError):
             store.get(retired)
     assert store.get("providers.min_score") == 60
+    assert store.get("providers.selection_mode") == "score"
     assert store.get("output.skip_existing") is True
 
 

@@ -58,6 +58,9 @@ class OrchestratorConfig:
     languages: list[str] = field(default_factory=lambda: ["zh"])
     min_score: int = 60
     providers: list[str] = field(default_factory=list)
+    # 选片策略：score=评分优先（取最高分）；order=排序优先（按 provider_order 顺序取首个达标候选）
+    selection_mode: str = "score"
+    provider_order: list[str] = field(default_factory=list)  # 字幕源页面拖拽顺序（providers.priority）
     skip_existing: bool = True
     single_file: bool = False
     rate_limits: dict[str, int] = field(default_factory=dict)
@@ -300,7 +303,23 @@ class DownloadOrchestrator:
                 candidates=candidate_views, candidate_records=candidate_records,
             )
 
+        # 选片策略：
+        # - score（评分优先，默认）：取评分最高的候选，与历史行为一致。
+        # - order（排序优先）：按字幕源页面顺序，取第一个达到最低评分的候选；
+        #   同一源内仍取最高分。阈值要求对所有模式一致生效。
         best_item = searched[0]
+        if self.config.selection_mode == "order":
+            rank = {to_plugin_name(name).lower(): i for i, name in enumerate(self.config.provider_order)}
+            qualified = [x for x in searched if x.score >= self.config.min_score]
+            if qualified and rank:
+                best_item = min(
+                    qualified,
+                    key=lambda x: (rank.get(to_plugin_name(x.provider).lower(), len(rank)), -x.score),
+                )
+        # 两种选片模式都落 selection 行，决策日志据此标记真实采用的候选，
+        # 避免前端按最高分硬算导致排序优先模式下显示错来源。
+        self._log("selection", mode=self.config.selection_mode, provider=best_item.provider, score=best_item.score)
+
         provider = best_item.provider
         best_score = best_item.score
 

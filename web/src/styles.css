@@ -88,6 +88,10 @@ a { color: inherit; text-decoration: none; }
 .page-head h1 { margin: 0; font-size: 24px; font-weight: 700; letter-spacing: -.3px; }
 .page-sub { margin: 5px 0 0; color: var(--text-2); font-size: 13px; }
 .head-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.mode-select { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-2); }
+.mode-select .select { min-width: 108px; }
+.mode-hint { display: flex; align-items: baseline; gap: 10px; font-size: 13px; color: var(--text-2); line-height: 1.6; }
+.mode-hint strong { color: var(--primary); font-size: 14px; flex-shrink: 0; }
 
 /* ---------- Buttons ---------- */
 .btn {
@@ -281,6 +285,8 @@ textarea.config-input { font-family: ui-monospace, "SF Mono", Menlo, Consolas, m
 .decision-latency { color: var(--muted); font-size: 11px; }
 .score-detail { margin: 0 0 8px 94px; padding: 8px 10px; background: var(--surface-2); border-radius: var(--radius-sm); }
 .score-detail-head { font-size: 11px; color: var(--muted); margin-bottom: 6px; }
+.score-adopt-note { color: var(--accent); margin-left: 4px; }
+.step-selection, .step-download_failed { color: var(--accent); }
 .score-detail-list { display: flex; flex-direction: column; gap: 4px; }
 .score-item { display: flex; align-items: center; gap: 8px; font-size: 12px; }
 .score-item-provider { min-width: 110px; font-weight: 500; color: var(--text-2); }

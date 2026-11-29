@@ -62,6 +62,8 @@ class TaskContext:
             languages=["zh"],
             min_score=int(store.get("providers.min_score") or 60),
             providers=enabled,
+            selection_mode=str(store.get("providers.selection_mode") or "score"),
+            provider_order=list(store.get("providers.priority") or []),
             skip_existing=bool(store.get("output.skip_existing")),
             single_file=False,
             rate_limits=dict(store.get("providers.rate_limit") or {}),
@@ -85,6 +87,8 @@ class TaskContext:
                 candidates = record.get("candidates")
                 if candidates is None and record.get("found") is not None:
                     candidates = {"found": record["found"]}
+                if candidates is None and record.get("mode") is not None:
+                    candidates = {"mode": record["mode"]}
                 session.add(DecisionLog(
                     job_id=record.get("job_id"),
                     video_id=record.get("video_id"),

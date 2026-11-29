@@ -128,7 +128,8 @@ DEFAULTS: dict[str, ConfigEntry] = {
     "general.log_level": ConfigEntry("general.log_level", "str", False, "INFO", "日志级别"),
     # 媒体库的扫描配置已迁移到每个媒体库自身（media_library 表），不再作为全局项。
     "providers.enabled": ConfigEntry("providers.enabled", "json", False, ["opensubtitlescom", "subdl", "assrt"], "启用的字幕源"),
-    "providers.priority": ConfigEntry("providers.priority", "json", False, [], "Provider 优先级"),
+    "providers.priority": ConfigEntry("providers.priority", "json", False, [], "Provider 优先级（字幕源页面拖拽顺序）"),
+    "providers.selection_mode": ConfigEntry("providers.selection_mode", "str", False, "score", "选片策略：score=评分优先（取最高分），order=排序优先（按字幕源顺序取首个达标候选）"),
     "providers.language_order": ConfigEntry("providers.language_order", "json", False, {"zh": ["assrt", "zimuku", "opensubtitles"]}, "中文字幕源顺序（单中文）"),
     "providers.min_score": ConfigEntry("providers.min_score", "int", False, 60, "最低接受评分"),
     "providers.timeout_seconds": ConfigEntry("providers.timeout_seconds", "int", False, 20, "请求超时"),

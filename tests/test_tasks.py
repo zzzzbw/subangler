@@ -247,6 +247,15 @@ def test_orchestrator_is_always_single_chinese(ctx):
         ctx.config_store.get("general.chinese_only")
 
 
+def test_orchestrator_reads_selection_mode(ctx):
+    """编排层从配置读取选片策略与字幕源顺序。"""
+    ctx.config_store.set("providers.selection_mode", "order")
+    ctx.config_store.set("providers.priority", ["assrt", "zimuku"])
+    orch = ctx.orchestrator()
+    assert orch.config.selection_mode == "order"
+    assert orch.config.provider_order == ["assrt", "zimuku"]
+
+
 def test_batch_languages_always_zh(ctx):
     """调用方显式传入其他语言时，批量下载始终强制为中文。"""
     vid = _make_one_video(ctx)

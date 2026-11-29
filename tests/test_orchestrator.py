@@ -230,6 +230,82 @@ def test_best_score_wins(quota):
     assert results[0].score == 85
 
 
+def _scored_kernel(video, scores: dict, subs: dict):
+    """构造按字幕对象打分的 mock kernel。"""
+    kernel = MagicMock()
+    kernel.scan.return_value = [video]
+    kernel.refine.return_value = video
+    kernel.list_subtitles.return_value = {video: list(subs.values())}
+    kernel.score.side_effect = lambda s, v: next(
+        score for sub, score in scores.items() if sub is s
+    )
+    kernel.download.return_value = True
+    kernel.save.return_value = [MagicMock(subtitle_path="/media/show.en.srt")]
+    return kernel
+
+
+def test_selection_mode_order_picks_first_in_order(quota):
+    """排序优先：按 provider_order 顺序选第一个达标候选，即使评分更低。"""
+    video = make_video("/media/show.mkv")
+    first = make_sub(provider="assrt")
+    second = make_sub(provider="opensubtitles")
+    kernel = _scored_kernel(video, {first: 70, second: 95}, {"first": first, "second": second})
+
+    logs: list[dict] = []
+    cfg = OrchestratorConfig(
+        languages=["en"], providers=["opensubtitles", "assrt"], min_score=60,
+        selection_mode="order", provider_order=["assrt", "opensubtitles"],
+    )
+    orch = DownloadOrchestrator(cfg, kernel, quota, on_decision=logs.append)
+    results = orch.download_video("/media/show.mkv")
+    assert results[0].provider == "assrt"
+    assert results[0].score == 70
+    selection = [r for r in logs if r.get("step") == "selection"]
+    assert len(selection) == 1
+    assert selection[0]["provider"] == "assrt"
+    assert selection[0]["mode"] == "order"
+
+
+def test_selection_mode_order_skips_below_threshold(quota):
+    """排序优先：顺序靠前但低于最低评分的源被跳过，选下一个达标候选。"""
+    video = make_video("/media/show.mkv")
+    low = make_sub(provider="assrt")
+    ok = make_sub(provider="opensubtitles")
+    kernel = _scored_kernel(video, {low: 40, ok: 75}, {"low": low, "ok": ok})
+
+    cfg = OrchestratorConfig(
+        languages=["en"], providers=["opensubtitles", "assrt"], min_score=60,
+        selection_mode="order", provider_order=["assrt", "opensubtitles"],
+    )
+    orch = DownloadOrchestrator(cfg, kernel, quota)
+    results = orch.download_video("/media/show.mkv")
+    assert results[0].provider == "opensubtitles"
+    assert results[0].score == 75
+
+
+def test_selection_mode_score_ignores_order(quota):
+    """评分优先：即使排序顺序不同，仍取评分最高的候选。"""
+    video = make_video("/media/show.mkv")
+    first = make_sub(provider="assrt")
+    high = make_sub(provider="opensubtitles")
+    kernel = _scored_kernel(video, {first: 70, high: 95}, {"first": first, "high": high})
+
+    logs: list[dict] = []
+    cfg = OrchestratorConfig(
+        languages=["en"], providers=["opensubtitles", "assrt"], min_score=60,
+        selection_mode="score", provider_order=["assrt", "opensubtitles"],
+    )
+    orch = DownloadOrchestrator(cfg, kernel, quota, on_decision=logs.append)
+    results = orch.download_video("/media/show.mkv")
+    assert results[0].provider == "opensubtitles"
+    assert results[0].score == 95
+    # 评分优先也落 selection 行，前端据此标记真实采用，不再按最高分猜测。
+    selection = [r for r in logs if r.get("step") == "selection"]
+    assert len(selection) == 1
+    assert selection[0]["provider"] == "opensubtitles"
+    assert selection[0]["mode"] == "score"
+
+
 def test_all_providers_throttled(quota):
     video = make_video("/media/show.mkv")
     quota.record_failure("opensubtitles", "timeout")

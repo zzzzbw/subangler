@@ -99,7 +99,8 @@ python -m subangler.main
 
 - 原生 Subliminal Provider（opensubtitlescom / addic7ed / gestdown 等）自动发现，非原生源自建适配。
 - 凭证在字幕源页**逐源管理**：填写、掩码显隐、明文测试；Fernet 加密存储，API 返回时掩码。
-- 中文字幕源顺序在 `providers.language_order` 的 `zh` 项配置（如 `[assrt, zimuku, opensubtitles]`）；系统固定为单中文，不再按语言分路回退。
+- 字幕源页卡片可拖拽调整顺序（存于 `providers.priority`）；系统固定为单中文，不再按语言分路回退。
+- **选片策略**在字幕源页顶部切换：`评分优先`（默认）在所有候选中取评分最高者；`排序优先`按字幕源顺序取第一个达到最低评分的候选（同一源内仍取最高分）。两种模式都必须满足最低评分。
 - 最低接受评分 `providers.min_score`（默认 60），低于阈值的候选不自动安装，进入人工挑选。
 
 ## 前端开发

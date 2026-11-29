@@ -17,11 +17,19 @@ export default function Providers({ push }: { push: ToastPush }) {
   const [credRevealed, setCredRevealed] = useState<Record<string, string>>({})
   const [credSaving, setCredSaving] = useState(false)
   const [credTest, setCredTest] = useState<Record<string, string>>({})
+  const [selectionMode, setSelectionMode] = useState('score')
+  const [modeBusy, setModeBusy] = useState(false)
 
   const load = useCallback(async () => {
     try {
-      const data = (await api.get<{ items: ProviderItem[] }>('/api/providers')).items
+      const [providerData, configData] = await Promise.all([
+        api.get<{ items: ProviderItem[] }>('/api/providers'),
+        api.get<{ items: { key: string; value: unknown }[] }>('/api/config'),
+      ])
+      const data = providerData.items
       setItems(data)
+      const mode = configData.items.find((i) => i.key === 'providers.selection_mode')?.value
+      setSelectionMode(mode === 'order' ? 'order' : 'score')
       // 凭证输入框以掩码值作为初始草稿；已展开的不覆盖用户输入。
       setCredDraft((prev) => {
         const next = { ...prev }
@@ -35,6 +43,16 @@ export default function Providers({ push }: { push: ToastPush }) {
       setError('')
     } catch (e) { setError((e as Error).message) }
   }, [])
+
+  async function changeMode(mode: string) {
+    const prev = selectionMode
+    setSelectionMode(mode); setModeBusy(true)
+    try {
+      await api.patch('/api/config', { values: { 'providers.selection_mode': mode } })
+      push(mode === 'order' ? '已切换为排序优先' : '已切换为评分优先', 'ok')
+    } catch (e) { setSelectionMode(prev); push((e as Error).message, 'error') }
+    finally { setModeBusy(false) }
+  }
   useEffect(() => { load() }, [load])
 
   async function toggle(p: ProviderItem) {
@@ -186,8 +204,26 @@ export default function Providers({ push }: { push: ToastPush }) {
           <h1>字幕源</h1>
           <p className="page-sub">卡片可拖拽调整优先级 · 凭证、启停、连接测试与熔断管理即时生效</p>
         </div>
-        <button className="btn" onClick={load}>刷新</button>
+        <div className="head-actions">
+          <label className="mode-select" title="评分优先：选评分最高的候选；排序优先：按下方顺序选第一个达到最低评分的候选">
+            选片策略
+            <select className="select" value={selectionMode} onChange={(e) => changeMode(e.target.value)} disabled={modeBusy}>
+              <option value="score">评分优先</option>
+              <option value="order">排序优先</option>
+            </select>
+          </label>
+          <button className="btn" onClick={load}>刷新</button>
+        </div>
       </div>
+
+      <Card title="选片策略" subtitle="决定多个字幕源都找到候选时如何挑选，最低评分要求在两种模式下都必须满足">
+        <div className="mode-hint">
+          <strong>{selectionMode === 'order' ? '排序优先' : '评分优先'}</strong>
+          <span>{selectionMode === 'order'
+            ? '按下方卡片顺序，选第一个评分达到最低要求的候选；同序内仍取最高分。'
+            : '在所有候选中选择评分最高的一个，与字幕源顺序无关。'}</span>
+        </div>
+      </Card>
 
       {sorted.length === 0 ? <Card><Empty text="没有字幕源" /></Card> : (
         <div className="provider-list">
