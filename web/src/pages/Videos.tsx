@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api } from '../api'
 import type { Video, Library } from '../types'
-import { Badge, Card, Empty, ErrorBox, Spinner, baseName, hasLanguage, langLabel, langMatches, type ToastPush } from '../components/ui'
+import { Badge, Card, Empty, ErrorBox, Spinner, Pager, baseName, hasLanguage, langLabel, langMatches, type ToastPush } from '../components/ui'
 import { useUrlQuery } from '../hooks/useUrlQuery'
 
 type StatusFilter = 'all' | 'missing_any' | 'missing_zh' | 'has_subtitle' | 'embedded' | 'external' | 'needs_attention'
@@ -118,16 +118,10 @@ export default function Videos({ push }: { push: ToastPush }) {
           </div>
         )}
 
-        <div className="pager">
-          <span className="pager-info">第 {page} / {Math.max(pages, 1)} 页 · 共 {total} 集</span>
-          <div className="pager-controls">
-            <button className="btn btn-sm" disabled={page <= 1} onClick={() => goPage(page - 1)}>上一页</button>
-            <button className="btn btn-sm" disabled={page >= Math.max(pages, 1)} onClick={() => goPage(page + 1)}>下一页</button>
-            <select className="select" value={pageSize} onChange={(e) => updateParam('size', e.target.value)}>
-              {PAGE_SIZES.map((n) => <option key={n} value={n}>{n} 条/页</option>)}
-            </select>
-          </div>
-        </div>
+        <Pager
+          info={`第 ${page} / ${Math.max(pages, 1)} 页 · 共 ${total} 集`}
+          page={page} totalPages={pages} pageSize={pageSize} pageSizes={PAGE_SIZES}
+          onPageSize={(v) => updateParam('size', v)} goPage={goPage} />
       </Card>
     </div>
   )

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../api'
 import type { Candidate } from '../types'
-import { Badge, Card, Empty, ErrorBox, Spinner, baseName, langLabel, type ToastPush } from '../components/ui'
+import { Badge, Card, Empty, ErrorBox, Spinner, Pager, baseName, langLabel, type ToastPush } from '../components/ui'
 import { useUrlQuery } from '../hooks/useUrlQuery'
 
 type VideoOption = { id: number; title: string | null; path: string; episode: number | null }
@@ -167,16 +167,10 @@ export default function Candidates({ push }: { push: ToastPush }) {
           </div>
         )}
 
-        <div className="pager">
-          <span className="pager-info">第 {page} / {Math.max(pages, 1)} 页 · 共 {groups} 组 / {total} 个候选</span>
-          <div className="pager-controls">
-            <button className="btn btn-sm" disabled={page <= 1} onClick={() => goPage(page - 1)}>上一页</button>
-            <button className="btn btn-sm" disabled={page >= Math.max(pages, 1)} onClick={() => goPage(page + 1)}>下一页</button>
-            <select className="select" value={pageSize} onChange={(e) => updateParam('size', e.target.value)}>
-              {PAGE_SIZES.map((n) => <option key={n} value={n}>{n} 组/页</option>)}
-            </select>
-          </div>
-        </div>
+        <Pager
+          info={`第 ${page} / ${Math.max(pages, 1)} 页 · 共 ${groups} 组 / ${total} 个候选`}
+          page={page} totalPages={pages} pageSize={pageSize} pageSizes={PAGE_SIZES} sizeUnit="组"
+          onPageSize={(v) => updateParam('size', v)} goPage={goPage} />
       </Card>
     </div>
   )

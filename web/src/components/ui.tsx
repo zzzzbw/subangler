@@ -125,6 +125,33 @@ export function langLabel(code: string, short = false): string {
   return map[code] || code
 }
 
+/** 列表分页器：页码信息 + 上一页/下一页 + 每页条数。 */
+export function Pager({ info, page, totalPages, pageSize, pageSizes, sizeUnit = '条', onPageSize, goPage }: {
+  info: ReactNode
+  page: number
+  totalPages: number
+  pageSize: number
+  pageSizes: number[]
+  /** 每页单位文字，默认「条」，候选页传「组」。 */
+  sizeUnit?: string
+  onPageSize: (value: string) => void
+  goPage: (next: number) => void
+}) {
+  const maxPage = Math.max(totalPages, 1)
+  return (
+    <div className="pager">
+      <span className="pager-info">{info}</span>
+      <div className="pager-controls">
+        <button className="btn btn-sm" disabled={page <= 1} onClick={() => goPage(page - 1)}>上一页</button>
+        <button className="btn btn-sm" disabled={page >= maxPage} onClick={() => goPage(page + 1)}>下一页</button>
+        <select className="select" value={pageSize} onChange={(e) => onPageSize(e.target.value)}>
+          {pageSizes.map((n) => <option key={n} value={n}>{n} {sizeUnit}/页</option>)}
+        </select>
+      </div>
+    </div>
+  )
+}
+
 /** 取路径中的文件名，兼容 Windows 反斜杠与 POSIX 斜杠。 */
 export function baseName(path: string): string {
   if (!path) return ''
