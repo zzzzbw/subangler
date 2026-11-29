@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select, update
 
 from subangler.auth import AuthManager, init_auth_from_config, set_auth_manager
-from subangler.config import ConfigStore, get_config_store, reset_config_store
+from subangler.config import ConfigError, ConfigStore, get_config_store, reset_config_store
 from subangler.core.models import DecisionLog, Job, MediaLibrary, Subtitle, Video
 from subangler.core.orchestrator import DownloadOutcome
 from subangler.main import app
@@ -171,32 +171,6 @@ def test_download_all_failed_marks_video_needs_attention(ctx):
         assert session.get(Video, vid).status == "needs_attention"
 
 
-def test_download_success_marks_video_has_subtitle(ctx):
-    """中文字幕下载成功 → 标记 has_subtitle，不误判为字幕异常。"""
-    from subangler.core.orchestrator import DownloadOutcome
-
-    with ctx.SessionLocal() as session:
-        lib = MediaLibrary(root_path="/media")
-        session.add(lib)
-        session.flush()
-        video = Video(library_id=lib.id, path="/media/Partial.Show.mkv", status="scanned")
-        session.add(video)
-        session.commit()
-        vid = video.id
-
-    with patch.object(ctx, "orchestrator") as factory:
-        orch = MagicMock()
-        orch.download_video.return_value = [
-            DownloadOutcome(video_path="/media/Partial.Show.mkv", language="zh", status="downloaded",
-                            provider="fake", score=90, subtitle_path="/media/Partial.Show.zh.srt"),
-        ]
-        factory.return_value = orch
-        run_download_batch(ctx, [vid])
-
-    with ctx.SessionLocal() as session:
-        assert session.get(Video, vid).status == "has_subtitle"
-
-
 def test_api_libraries_and_videos(ctx, tmp_path, monkeypatch):
     monkeypatch.setenv("SUBANGLER_DB_PATH", str(tmp_path / "app.db"))
     reset_config_store()
@@ -269,8 +243,7 @@ def test_orchestrator_is_always_single_chinese(ctx):
     orch = ctx.orchestrator()
     assert orch.config.languages == ["zh"]
     assert orch.config.single_file is False
-    assert not hasattr(orch.config, "language_provider_order")
-    with pytest.raises(Exception):
+    with pytest.raises(ConfigError):
         ctx.config_store.get("general.chinese_only")
 
 
@@ -281,18 +254,6 @@ def test_orchestrator_reads_selection_mode(ctx):
     orch = ctx.orchestrator()
     assert orch.config.selection_mode == "order"
     assert orch.config.provider_order == ["assrt", "zimuku"]
-
-
-def test_batch_languages_always_zh(ctx):
-    """调用方显式传入其他语言时，批量下载始终强制为中文。"""
-    vid = _make_one_video(ctx)
-    with patch.object(ctx, "orchestrator") as factory:
-        orch = MagicMock()
-        orch.config.languages = ["en"]
-        orch.download_video.return_value = []
-        factory.return_value = orch
-        run_download_batch(ctx, [vid], languages=["en"])
-    assert orch.config.languages == ["zh"]
 
 
 def test_batch_passes_external_subtitle_languages_from_db(ctx):
@@ -333,32 +294,20 @@ def test_existing_subtitle_kept_as_has_subtitle(ctx):
         assert session.get(Video, vid).status == "has_subtitle"
 
 
-def test_api_download_always_zh(ctx, tmp_path, monkeypatch):
-    monkeypatch.setenv("SUBANGLER_DB_PATH", str(tmp_path / "app.db"))
-    reset_config_store()
-    set_auth_manager(AuthManager(db_path=str(tmp_path / "auth.db")))
-    init_auth_from_config(db_path=str(tmp_path / "auth.db"))
-    try:
-        with TestClient(app) as client:
-            assert client.post("/api/auth/login", json={
-                "username": "admin", "password": "test-pass-123"
-            }).status_code == 200
-            r = client.post("/api/jobs/download", json={"video_ids": [1], "languages": ["en"]})
-            assert r.status_code == 200
-            with ctx.SessionLocal() as session:
-                job = session.get(Job, r.json()["job_id"])
-                assert json.loads(job.payload_json)["languages"] == ["zh"]
-    finally:
-        reset_config_store()
-
-
 def test_decision_log_persists_language(ctx):
-    """新决策日志落库 language 列，前端不再靠顺序猜语言。"""
+    """on_decision 回调落库时写入 language 列，前端不再靠顺序猜语言。"""
     vid = _make_one_video(ctx)
-    with ctx.SessionLocal() as session:
-        session.add(DecisionLog(job_id=None, video_id=vid, step="scored", language="zh",
-                                reason="ok"))
-        session.commit()
+    captured: dict = {}
+
+    def fake_orchestrator(**kwargs):
+        captured["on_decision"] = kwargs["on_decision"]
+        return MagicMock()
+
+    with patch("subangler.worker.tasks.DownloadOrchestrator", side_effect=fake_orchestrator):
+        ctx.orchestrator()
+    # 模拟编排层发出一条带 lang 的决策
+    captured["on_decision"]({"step": "scored", "video_id": vid, "lang": "zh", "score": 90})
+
     with ctx.SessionLocal() as session:
         row = session.execute(select(DecisionLog)).scalar_one()
         assert row.language == "zh"

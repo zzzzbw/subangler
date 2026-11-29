@@ -97,7 +97,12 @@ def test_login_then_read_and_update_config(client):
     resp = client.get("/api/config")
     assert resp.status_code == 200
     items = {item["key"]: item for item in resp.json()["items"]}
-    assert items["credentials.assrt_token"]["masked"] is False or items["credentials.assrt_token"]["value"] in ("", None)
+    # 掩码规则：敏感项有值时必须以 **** 展示（不能下发明文）；未配置时为空且未掩码。
+    token = items["credentials.assrt_token"]
+    if token["masked"]:
+        assert "****" in str(token["value"])
+    else:
+        assert token["value"] in ("", None)
 
     resp = client.patch("/api/config", json={"values": {"providers.min_score": 70}})
     assert resp.status_code == 200

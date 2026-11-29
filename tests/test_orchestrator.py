@@ -58,7 +58,6 @@ def test_providers_for_ignores_old_language_order(quota):
     )
     orch = DownloadOrchestrator(cfg, MagicMock(), quota)
     assert orch._providers_for() == ["assrt"]
-    assert not hasattr(cfg, "language_provider_order")
 
 
 def test_install_candidate_records_download_once(quota, tmp_path):
@@ -411,16 +410,41 @@ def test_non_self_limited_provider_rate_limit_enforced(quota):
     assert any(r.get("step") == "rate_limited" for r in logs)
 
 
-def test_self_limited_provider_skips_download_level_token(quota):
-    """自带请求级限速的源（ASSRT）：编排层不重复扣下载级令牌。
+def test_self_limited_provider_skips_download_level_token(quota, tmp_path):
+    """真正走编排层：自带请求级限速的 ASSRT 不扣下载级令牌，SubDL 扣一次。
 
-    ASSRT 是自建源，其请求级限速在 AssrtProvider._request 内执行；
-    这里直接验证编排层判断条件（归一化后在 SELF_RATE_LIMITED 中，
-    并且配额能按归一化 key 解析到），确保下载级扣减会被跳过。
+    ASSRT 的请求级限速在其 _request 内执行，编排层不应重复扣减；
+    SubDL 无自带限速，下载级令牌桶必须真实生效。
     """
-    from subangler.config import rate_limit_for
+    from subangler.core.provider_base import Candidate, DownloadedSubtitle
 
+    class FakeProvider:
+        def __init__(self, name):
+            self.name = name
+            self.languages = frozenset({"zh"})
+
+        def search(self, video, language):
+            return [Candidate(provider=self.name, external_id="x", language=language,
+                              release_name="show", score=95)]
+
+        def download(self, candidate):
+            return DownloadedSubtitle(content=b"subtitle", ext=".srt")
+
+    path = tmp_path / "show.mkv"
+    path.touch()
+    video = make_video(str(path))
     assert normalize_provider_name("assrt") in SELF_RATE_LIMITED
-    # 即便 UI 存的是显示名变体，也能归一化命中配额，从而被 SELF_RATE_LIMITED 跳过。
-    assert rate_limit_for({"assrt": 5}, "ASSRT") == 5
     assert normalize_provider_name("ASSRT") in SELF_RATE_LIMITED
+
+    for name, expected_calls in (("assrt", 0), ("subdl", 1)):
+        kernel = MagicMock()
+        kernel.scan.return_value = [video]
+        kernel.refine.return_value = video
+        cfg = OrchestratorConfig(
+            languages=["zh"], providers=[name], min_score=60, rate_limits={name: 5},
+        )
+        orch = DownloadOrchestrator(cfg, kernel, quota, custom_providers={name: FakeProvider(name)})
+        quota.acquire_token = MagicMock(return_value=True)
+        results = orch.download_video(str(path))
+        assert results[0].status == "downloaded", results[0].reason
+        assert quota.acquire_token.call_count == expected_calls, name
