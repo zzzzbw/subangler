@@ -63,15 +63,14 @@ GitHub 仓库 → Actions → 「构建并推送 Docker 镜像」→ Run workflo
 3. 在同目录创建 `.env`：
 
 ```ini
-ADMIN_USERNAME=admin
+ADMIN_USERNAME=boabo
 ADMIN_PASSWORD=请改成强密码
 MEDIA_ROOT=/volume1/tvshows
-PUID=1000
-PGID=1000
 ```
 
+- `ADMIN_USERNAME` / `ADMIN_PASSWORD`：仅**首次启动**、库中还没有任何用户时用于创建管理员；之后修改请到 Web 设置页改密码。
 - `MEDIA_ROOT`：你的媒体库根目录，字幕会回写到视频同目录，**容器必须可写**。
-- `PUID` / `PGID`：对齐 NAS 上媒体文件的属主，用 SSH 执行 `id` 查看。
+- **权限**：镜像以固定 UID/GID `1000` 运行。请用 SSH 执行 `id` 确认媒体目录属主，确保 UID 1000 对 `MEDIA_ROOT` 和 `./config` 都可写。
 
 4. 启动：
 
@@ -100,5 +99,5 @@ curl http://<nas-ip>:8765/api/health
 
 - **拉取镜像报 unauthorized**：说明仓库是私有的。要么在 Docker Hub 把 `subangler` 仓库设为 Public，要么在 NAS 上先 `docker login` 登录同账号。
 - **ARM NAS 拉不到镜像**：工作流已同时构建 amd64 与 arm64，确认拉取的是匹配架构的镜像；若自建旧版本只有 amd64，重新触发一次构建即可。
-- **容器反复重启**：多为 `MEDIA_ROOT` 路径不存在或无写权限，或 PUID/PGID 不对；查看 `docker compose logs` 定位。
+- **容器反复重启**：多为 `MEDIA_ROOT` 路径不存在、无写权限，或 `./config` 目录对容器内 UID 1000 不可写；查看 `docker compose logs` 定位。
 - **公网暴露**：务必配反向代理 + HTTPS，不要直接把 8765 暴露到公网。

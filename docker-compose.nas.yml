@@ -8,8 +8,6 @@ services:
       - "8765:8765"
     environment:
       TZ: Asia/Shanghai
-      PUID: "1000"
-      PGID: "1000"
       SUBANGLER_DB_PATH: /app/config/subangler.db
       SUBANGLER_LOG_LEVEL: INFO
       # 首次引导管理员；服务启动后请到 Web 设置页修改密码
@@ -17,7 +15,7 @@ services:
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-change-me-on-first-login}
     volumes:
       - ./config:/app/config
-      # NAS 媒体库路径：字幕需回写同目录，必须 rw；PUID/PGID 对齐 NAS 属主
+      # NAS 媒体库路径：字幕需回写同目录，必须 rw；镜像固定以 UID/GID 1000 运行
       - ${MEDIA_ROOT:-/volume1/tvshows}:/media/tvshows:rw
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8765/api/health"]
