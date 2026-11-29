@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api } from '../api'
 import type { Video, ProviderItem, HealthReport } from '../types'
-import { Badge, Card, Dot, Empty, ErrorBox, Spinner, baseName, humanizeReason, usePolling, type ToastPush } from '../components/ui'
+import { Badge, Card, Dot, Empty, ErrorBox, PageHead, Spinner, baseName, humanizeReason, usePolling, type ToastPush } from '../components/ui'
 
 type VideoStats = {
   total: number; has_subtitle: number; needs_attention: number; embedded: number;
@@ -59,18 +59,13 @@ export default function Dashboard({ push }: { push: ToastPush }) {
 
   return (
     <div className="page">
-      <div className="page-head">
-        <div>
-          <h1>总览</h1>
-          <p className="page-sub">一屏掌握字幕覆盖、字幕源健康与系统状态</p>
-        </div>
-        <div className="head-actions">
+      <PageHead title="总览" subtitle="一屏掌握字幕覆盖、字幕源健康与系统状态"
+        actions={<>
           <button className="btn" onClick={load}>刷新</button>
           <button className="btn btn-primary" onClick={quickScanAll} disabled={triggerBusy}>
             {triggerBusy ? '触发中…' : '⟳ 扫描全部媒体库'}
           </button>
-        </div>
-      </div>
+        </>} />
 
       <div className="stat-grid">
         <StatCard label="视频总数" value={stats.total} tone="accent" sub={`${hasSub} 集已有中文字幕`} />

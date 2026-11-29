@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../api'
 import type { Candidate } from '../types'
-import { Badge, Card, Empty, ErrorBox, Spinner, Pager, baseName, langLabel, type ToastPush } from '../components/ui'
+import { Badge, Card, Empty, ErrorBox, PageHead, Pager, Spinner, baseName, langLabel, type ToastPush } from '../components/ui'
 import { useUrlQuery } from '../hooks/useUrlQuery'
 
 type VideoOption = { id: number; title: string | null; path: string; episode: number | null }
@@ -86,12 +86,8 @@ export default function Candidates({ push }: { push: ToastPush }) {
 
   return (
     <div className="page">
-      <div className="page-head">
-        <div>
-          <h1>候选挑选</h1>
-          <p className="page-sub">{groups} 组待选 · {total} 个候选，对比后人工救回</p>
-        </div>
-        <div className="head-actions">
+      <PageHead title="候选挑选" subtitle={`${groups} 组待选 · ${total} 个候选，对比后人工救回`}
+        actions={<>
           <select className="select" value={uploadVideo || ''} onChange={(e) => setUploadVideo(Number(e.target.value) || null)}>
             <option value="">选择剧集以上传</option>
             {videos.map((v) => <option key={v.id} value={v.id}>{v.title || baseName(v.path)} {v.episode ? `E${v.episode}` : ''}</option>)}
@@ -102,8 +98,7 @@ export default function Candidates({ push }: { push: ToastPush }) {
             if (!uploadVideo) { push('请先选择剧集', 'error'); return }
             uploadRef.current?.click()
           }}>↑ 上传本地字幕</button>
-        </div>
-      </div>
+        </>} />
 
       <Card>
         <div className="filter-bar">

@@ -125,6 +125,21 @@ export function langLabel(code: string, short = false): string {
   return map[code] || code
 }
 
+/** 页面页头：标题 + 副标题 + 右侧操作区。 */
+export function PageHead({ title, subtitle, actions }: {
+  title: string; subtitle: ReactNode; actions?: ReactNode
+}) {
+  return (
+    <div className="page-head">
+      <div>
+        <h1>{title}</h1>
+        <p className="page-sub">{subtitle}</p>
+      </div>
+      {actions && <div className="head-actions">{actions}</div>}
+    </div>
+  )
+}
+
 /** 列表分页器：页码信息 + 上一页/下一页 + 每页条数。 */
 export function Pager({ info, page, totalPages, pageSize, pageSizes, sizeUnit = '条', onPageSize, goPage }: {
   info: ReactNode

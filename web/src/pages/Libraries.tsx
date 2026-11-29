@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api } from '../api'
 import type { Library } from '../types'
-import { Badge, Card, Empty, ErrorBox, Spinner, type ToastPush } from '../components/ui'
+import { Badge, Card, Empty, ErrorBox, PageHead, Spinner, type ToastPush } from '../components/ui'
 import FolderPicker from '../components/FolderPicker'
 
 type FormState = {
@@ -98,15 +98,10 @@ export default function Libraries({ push }: { push: ToastPush }) {
 
   return (
     <div className="page">
-      <div className="page-head">
-        <div>
-          <h1>媒体库</h1>
-          <p className="page-sub">管理要扫描的媒体目录；每库独立设置扫盘时间、扫描深度与排除规则</p>
-        </div>
-        <button className="btn btn-primary" onClick={() => setShowForm((v) => !v)}>
+      <PageHead title="媒体库" subtitle="管理要扫描的媒体目录；每库独立设置扫盘时间、扫描深度与排除规则"
+        actions={<button className="btn btn-primary" onClick={() => setShowForm((v) => !v)}>
           {showForm ? '取消' : '+ 添加媒体库'}
-        </button>
-      </div>
+        </button>} />
 
       {showForm && (
         <Card title="添加媒体库">

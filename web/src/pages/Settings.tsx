@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { api } from '../api'
 import type { ConfigItem, ConfigAuditItem, HealthReport } from '../types'
-import { Badge, Card, Dot, Empty, ErrorBox, Spinner, type ToastPush } from '../components/ui'
+import { Badge, Card, Dot, Empty, ErrorBox, PageHead, Spinner, type ToastPush } from '../components/ui'
 
 type Group = { key: string; label: string; icon: string; match: (k: string) => boolean }
 const GROUPS: Group[] = [
@@ -146,18 +146,13 @@ export default function Settings({ push }: { push: ToastPush }) {
 
   return (
     <div className="page">
-      <div className="page-head">
-        <div>
-          <h1>设置</h1>
-          <p className="page-sub">所有配置均在此维护，敏感项加密存储 · 版本 #{version}</p>
-        </div>
-        <div className="head-actions">
+      <PageHead title="设置" subtitle={`所有配置均在此维护，敏感项加密存储 · 版本 #${version}`}
+        actions={<>
           <button className="btn" onClick={exportConfig}>↓ 导出配置</button>
           <button className="btn btn-primary" onClick={save} disabled={!dirty || saving}>
             {saving ? '保存中…' : dirty ? `● 保存 ${items.filter((i) => JSON.stringify(draft[i.key]) !== JSON.stringify(i.value)).length} 项更改` : '✓ 已保存'}
           </button>
-        </div>
-      </div>
+        </>} />
 
       <div className="settings-layout">
         <nav className="settings-nav">

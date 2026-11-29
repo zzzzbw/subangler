@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { api } from '../api'
 import type { Job, Decision } from '../types'
-import { Badge, Card, Empty, ErrorBox, Spinner, baseName, humanizeReason, langLabel, stateTone, timeAgo, type ToastPush } from '../components/ui'
+import { Badge, Card, Empty, ErrorBox, Spinner, PageHead, baseName, humanizeReason, langLabel, stateTone, timeAgo, type ToastPush } from '../components/ui'
 
 const MAX_DECISIONS = 200
 
@@ -141,13 +141,8 @@ export default function Jobs({ push }: { push: ToastPush }) {
 
   return (
     <div className="page">
-      <div className="page-head">
-        <div>
-          <h1>任务中心</h1>
-          <p className="page-sub">实时进度、失败原因与逐步决策日志</p>
-        </div>
-        <button className="btn" onClick={load}>刷新列表</button>
-      </div>
+      <PageHead title="任务中心" subtitle="实时进度、失败原因与逐步决策日志"
+        actions={<button className="btn" onClick={load}>刷新列表</button>} />
 
       <div className="grid-jobs">
         <Card title="近期任务" subtitle={`${jobs.length} 个`}>

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api } from '../api'
 import type { Video, Library } from '../types'
-import { Badge, Card, Empty, ErrorBox, Spinner, Pager, baseName, hasLanguage, langLabel, langMatches, type ToastPush } from '../components/ui'
+import { Badge, Card, Empty, ErrorBox, Spinner, Pager, PageHead, baseName, hasLanguage, langLabel, langMatches, type ToastPush } from '../components/ui'
 import { useUrlQuery } from '../hooks/useUrlQuery'
 
 type StatusFilter = 'all' | 'missing_any' | 'missing_zh' | 'has_subtitle' | 'embedded' | 'external' | 'needs_attention'
@@ -63,15 +63,10 @@ export default function Videos({ push }: { push: ToastPush }) {
 
   return (
     <div className="page">
-      <div className="page-head">
-        <div>
-          <h1>剧集</h1>
-          <p className="page-sub">共 {total} 集，筛选缺口并批量下载</p>
-        </div>
-        <button className="btn btn-primary" onClick={batchDownload} disabled={!selected.size || downloading}>
+      <PageHead title="剧集" subtitle={`共 ${total} 集，筛选缺口并批量下载`}
+        actions={<button className="btn btn-primary" onClick={batchDownload} disabled={!selected.size || downloading}>
           {downloading ? '提交中…' : `↓ 下载选中 (${selected.size})`}
-        </button>
-      </div>
+        </button>} />
 
       <Card>
         <div className="filter-bar">

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api } from '../api'
 import type { ProviderItem } from '../types'
-import { Badge, Card, Dot, Empty, ErrorBox, Spinner, langLabel, type ToastPush } from '../components/ui'
+import { Badge, Card, Dot, Empty, ErrorBox, PageHead, Spinner, langLabel, type ToastPush } from '../components/ui'
 
 type CredField = ProviderItem['credential_fields'][number]
 
@@ -231,12 +231,8 @@ export default function Providers({ push }: { push: ToastPush }) {
 
   return (
     <div className="page">
-      <div className="page-head">
-        <div>
-          <h1>字幕源</h1>
-          <p className="page-sub">卡片可拖拽调整优先级 · 凭证、配额上限、启停、连接测试与熔断管理即时生效</p>
-        </div>
-        <div className="head-actions">
+      <PageHead title="字幕源" subtitle="卡片可拖拽调整优先级 · 凭证、配额上限、启停、连接测试与熔断管理即时生效"
+        actions={<>
           <label className="mode-select" title="评分优先：选评分最高的候选；排序优先：按下方顺序选第一个达到最低评分的候选">
             选片策略
             <select className="select" value={selectionMode} onChange={(e) => changeMode(e.target.value)} disabled={modeBusy}>
@@ -245,8 +241,7 @@ export default function Providers({ push }: { push: ToastPush }) {
             </select>
           </label>
           <button className="btn" onClick={load}>刷新</button>
-        </div>
-      </div>
+        </>} />
 
       <Card title="选片策略" subtitle="决定多个字幕源都找到候选时如何挑选，最低评分要求在两种模式下都必须满足">
         <div className="mode-hint">
