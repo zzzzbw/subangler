@@ -60,7 +60,7 @@ class TaskContext:
         # 历史英文字幕文件保留不动，状态仍按"有字幕"处理。
         cfg = OrchestratorConfig(
             languages=["zh"],
-            min_score=int(store.get("providers.min_score") or 60),
+            min_score=60 if store.get("providers.min_score") in (None, "") else int(store.get("providers.min_score")),
             providers=enabled,
             selection_mode=str(store.get("providers.selection_mode") or "score"),
             provider_order=list(store.get("providers.priority") or []),

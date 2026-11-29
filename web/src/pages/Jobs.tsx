@@ -14,6 +14,7 @@ export default function Jobs({ push }: { push: ToastPush }) {
   const [error, setError] = useState('')
   const [activeId, setActiveId] = useState<number | null>(focusJob)
   const [decisions, setDecisions] = useState<Decision[]>([])
+  const [minScore, setMinScore] = useState(60)
   // 下载详情按剧集折叠：记录当前展开的剧集（video_path）。切换任务时清空。
   const [expandedEpisodes, setExpandedEpisodes] = useState<Set<string>>(new Set())
   const [live, setLive] = useState<{ state: string; progress: number; error_message: string | null } | null>(null)
@@ -40,6 +41,15 @@ export default function Jobs({ push }: { push: ToastPush }) {
     } catch (e) { setError((e as Error).message) }
   }, [])
   useEffect(() => { load() }, [load])
+
+  useEffect(() => {
+    api.get<{ items: Array<{ key: string; value: unknown }> }>('/api/config')
+      .then((r) => {
+        const raw = r.items.find((i) => i.key === 'providers.min_score')?.value
+        if (typeof raw === 'number') setMinScore(raw)
+      })
+      .catch(() => { /* 配置读取失败时沿用默认阈值 */ })
+  }, [])
 
   const loadDecisions = useCallback(async (id: number) => {
     try {
@@ -249,7 +259,7 @@ export default function Jobs({ push }: { push: ToastPush }) {
                                         <div key={d.id} className="download-result-row">
                                           <Badge tone="default">{langLabel(meta.language || '')}</Badge>
                                           <Badge tone={downloadTone(meta.status)}>{downloadLabel(meta.status)}</Badge>
-                                          {meta.score != null && <Badge tone={meta.score >= 60 ? 'ok' : 'warn'}>{meta.score}分</Badge>}
+                                          {meta.score != null && <Badge tone={meta.score >= minScore ? 'ok' : 'warn'}>{meta.score}分</Badge>}
                                           <span className="download-detail" title={d.reason || meta.detail || ''}>
                                             {meta.provider ? `来源 ${meta.provider}` : ''}
                                             <span className="download-provider">
@@ -263,7 +273,7 @@ export default function Jobs({ push }: { push: ToastPush }) {
                                   {group.logs.length > 0 && (
                                     <div className="episode-decisions">
                                       <p className="episode-decisions-head">处理过程 · {group.logs.length} 条</p>
-                                      <DecisionRows rows={group.logs} />
+                                      <DecisionRows rows={group.logs} minScore={minScore} />
                                     </div>
                                   )}
                                 </>
@@ -277,7 +287,7 @@ export default function Jobs({ push }: { push: ToastPush }) {
                   {standaloneLogs.length > 0 && (
                     <div className="standalone-decisions">
                       <p className="standalone-decisions-head">其他决策日志</p>
-                      <DecisionRows rows={standaloneLogs} />
+                      <DecisionRows rows={standaloneLogs} minScore={minScore} />
                     </div>
                   )}
                 </>
@@ -376,7 +386,7 @@ function annotateDecisionRows(rows: Decision[]): AnnotatedDecision[] {
 
 // 决策行的原因文案：有原始 reason 就友好化；没有则按步骤给实际含义，
 // 避免显示无意义的「—」。评分行有候选时详情已在下方候选面板，原因留空。
-function decisionReason(d: AnnotatedDecision): string {
+function decisionReason(d: AnnotatedDecision, minScore: number): string {
   if (d.reason) return humanizeReason(d.reason)
   switch (d.step) {
     case 'provider_searched': {
@@ -390,7 +400,7 @@ function decisionReason(d: AnnotatedDecision): string {
       return d.provider ? `${policy ? policy + '，' : ''}采用 ${d.provider}${d.score != null ? `（${d.score}分）` : ''}` : ''
     }
     case 'download_failed': return d.reason ? '' : '下载字幕文件失败'
-    case 'below_threshold': return '低于阈值 60，未采用'
+    case 'below_threshold': return `低于阈值 ${minScore}，未采用`
     case 'no_candidate': return '所有字幕源均无候选'
     case 'downloaded': return '已保存字幕文件'
     default: return ''
@@ -398,7 +408,7 @@ function decisionReason(d: AnnotatedDecision): string {
 }
 
 // 决策日志行（含候选评分展开），剧集内与全局区共用同一渲染。
-function DecisionRows({ rows }: { rows: AnnotatedDecision[] }) {
+function DecisionRows({ rows, minScore }: { rows: AnnotatedDecision[]; minScore: number }) {
   return (
     <div className="decision-list">
       {rows.map((d) => (
@@ -407,21 +417,21 @@ function DecisionRows({ rows }: { rows: AnnotatedDecision[] }) {
             <span className={`decision-step step-${d.step}`}>{stepLabel(d.step)}</span>
             {d.lang && <span className="decision-lang">{langLabel(d.lang)}</span>}
             <span className="decision-provider">{d.provider || ''}</span>
-            {d.score != null && <Badge tone={d.score >= 60 ? 'ok' : 'warn'}>{d.score}分</Badge>}
-            <span className="decision-reason">{decisionReason(d)}</span>
+            {d.score != null && <Badge tone={d.score >= minScore ? 'ok' : 'warn'}>{d.score}分</Badge>}
+            <span className="decision-reason">{decisionReason(d, minScore)}</span>
             {d.latency_ms != null && <span className="decision-latency">{d.latency_ms}ms</span>}
           </div>
           {d.step === 'scored' && d.candidateList.length > 0 && (
             <div className="score-detail">
               <div className="score-detail-head">
-                候选评分 · {d.candidateList.length} 个（阈值 60，按分数排序）
+                候选评分 · {d.candidateList.length} 个（阈值 {minScore}，按分数排序）
                 {d.adoption?.mode === 'order' && <span className="score-adopt-note">· 排序优先：采用首个达标源，非最高分</span>}
               </div>
               <div className="score-detail-list">
                 {d.candidateList.map((c, i) => (
                   <div key={i} className={`score-item ${c.winner ? 'winner' : ''}`}>
                     <span className="score-item-provider">{c.provider}</span>
-                    <Badge tone={c.score >= 60 ? 'ok' : 'warn'}>{c.score}分</Badge>
+                    <Badge tone={c.score >= minScore ? 'ok' : 'warn'}>{c.score}分</Badge>
                     {c.winner && <span className="score-win-mark">✓ 采用</span>}
                     {c.release && <span className="score-item-release" title={c.release}>{c.release}</span>}
                   </div>

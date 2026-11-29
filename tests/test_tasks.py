@@ -27,6 +27,12 @@ def ctx(tmp_path, monkeypatch):
     return c
 
 
+def test_task_context_honors_explicit_zero_min_score(ctx):
+    """显式设置的 0 不应被当作“未设置”回落到 60。"""
+    ctx.config_store.set("providers.min_score", 0)
+    assert ctx.orchestrator().config.min_score == 0
+
+
 def fake_video(path, langs=None):
     v = MagicMock()
     v.name = path.rsplit("/", 1)[-1]
