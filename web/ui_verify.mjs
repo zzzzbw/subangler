@@ -43,8 +43,19 @@ const browser = await chromium.launch({
 const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN' })
 const page = await ctx.newPage()
 const consoleErrors = []
+const httpFailures = []
 page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(m.text()) })
 page.on('pageerror', (e) => consoleErrors.push('PAGEERROR: ' + e.message))
+page.on('response', (r) => {
+  const code = r.status()
+  if (code < 400 || code === 401) return // 401 是登录探测/登出后的预期响应
+  try {
+    const u = new URL(r.url())
+    if (u.host === '127.0.0.1:' + (process.env.UI_VERIFY_PORT || '8796')) {
+      httpFailures.push(`${code} ${r.request().method()} ${u.pathname}`)
+    }
+  } catch { /* 非 HTTP URL 忽略 */ }
+})
 
 async function shot(name) {
   await page.screenshot({ path: path.join(SHOTS, name + '.png'), fullPage: true })
@@ -96,8 +107,25 @@ try {
   await goto('总览', '总览')
 
   console.log('\n=== 3. 添加媒体库 ===')
+  // 幂等：删除上次运行遗留的同名验证库，否则重复 root_path 会触发 409
+  const cleaned = await page.evaluate(async () => {
+    const res = await fetch('/api/libraries')
+    if (!res.ok) return 0
+    const items = (await res.json()).items || []
+    let n = 0
+    for (const lib of items) {
+      if (lib.name === 'UI验证库') {
+        const r = await fetch('/api/libraries/' + lib.id, { method: 'DELETE' })
+        if (r.ok) n++
+      }
+    }
+    return n
+  })
+  if (cleaned > 0) console.log(`  [清理] 已删除上次遗留的「UI验证库」×${cleaned}`)
   await page.locator('.nav-item:has-text("媒体库")').click()
   await page.waitForTimeout(400)
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await page.waitForTimeout(500)
   await page.locator('button:has-text("添加媒体库")').click()
   await page.waitForTimeout(300)
   await page.locator('input[placeholder*="/media/tvshows"]').fill(MEDIA)
@@ -228,6 +256,8 @@ try {
   const realErrors = consoleErrors.filter((e) =>
     !/favicon|net::ERR_ABORTED|EventSource|download/i.test(e) && !/401 \(Unauthorized\)/.test(e))
   check('无 JS 运行时错误', realErrors.length === 0, realErrors.slice(0, 3).join(' | ') || '无')
+  check('无异常 HTTP 响应（4xx/5xx，401 除外）', httpFailures.length === 0,
+        httpFailures.slice(0, 5).join(' | ') || '无')
 
 } catch (e) {
   console.error('\n[SCRIPT ERROR]', e.message)
