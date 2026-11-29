@@ -18,7 +18,7 @@ from sqlalchemy.orm import sessionmaker
 from ..config import ConfigStore
 from ..core.models import Base, CandidateRow, DecisionLog, Job, MediaLibrary, Subtitle, Video, ensure_schema
 from ..core.orchestrator import DownloadOutcome, DownloadOrchestrator, OrchestratorConfig
-from ..core.quota import QuotaManager
+from ..core.quota import QuotaManager, _now as utcnow_naive
 from ..core.subliminal_adapter import SubliminalKernel
 from ..providers.custom.factory import build_custom_providers
 
@@ -125,6 +125,10 @@ def set_job_state(ctx: TaskContext, job_id: int, state: str, progress: int | Non
         if not job:
             return
         job.state = state
+        if state in {"SUCCESS", "PARTIAL", "FAILED"}:
+            job.finished_at = utcnow_naive()
+        elif state in {"PENDING", "RUNNING"}:
+            job.finished_at = None
         if progress is not None:
             job.progress = progress
         if error_code:

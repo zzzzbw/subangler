@@ -14,7 +14,7 @@ from subangler.config import ConfigStore, get_config_store, reset_config_store
 from subangler.core.models import DecisionLog, Job, MediaLibrary, Subtitle, Video
 from subangler.core.orchestrator import DownloadOutcome
 from subangler.main import app
-from subangler.worker.tasks import TaskContext, run_download_batch, run_scan_library
+from subangler.worker.tasks import TaskContext, run_download_batch, run_scan_library, set_job_state
 
 
 @pytest.fixture
@@ -31,6 +31,26 @@ def test_task_context_honors_explicit_zero_min_score(ctx):
     """显式设置的 0 不应被当作“未设置”回落到 60。"""
     ctx.config_store.set("providers.min_score", 0)
     assert ctx.orchestrator().config.min_score == 0
+
+
+def test_set_job_state_writes_finished_at(ctx):
+    """终态任务记录完成时间，重新运行则清空。"""
+    with ctx.SessionLocal() as session:
+        job = Job(type="scan_library", payload_json="{}", state="PENDING")
+        session.add(job)
+        session.commit()
+        job_id = job.id
+        created_at = job.created_at
+
+    set_job_state(ctx, job_id, "SUCCESS", 100)
+    with ctx.SessionLocal() as session:
+        job = session.get(Job, job_id)
+        assert job.finished_at is not None
+        assert job.finished_at >= created_at
+
+    set_job_state(ctx, job_id, "RUNNING")
+    with ctx.SessionLocal() as session:
+        assert session.get(Job, job_id).finished_at is None
 
 
 def fake_video(path, langs=None):
