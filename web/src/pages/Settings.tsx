@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { api } from '../api'
-import type { ConfigItem, ConfigAuditItem, HealthReport } from '../types'
+import type { ConfigItem, ConfigAuditItem, HealthReport, ProviderItem } from '../types'
 import { Badge, Card, Dot, Empty, ErrorBox, PageHead, Spinner, type ToastPush } from '../components/ui'
 import { useRevealSecret } from '../hooks/useRevealSecret'
 
@@ -24,14 +24,27 @@ export default function Settings({ push }: { push: ToastPush }) {
   const [audit, setAudit] = useState<ConfigAuditItem[]>([])
   const [health, setHealth] = useState<HealthReport | null>(null)
   const [testState, setTestState] = useState<Record<string, string>>({})
+  // 凭证键 -> 可测试 provider 名，唯一来源是后端 /api/providers 的 credential_fields。
+  const [credTestMap, setCredTestMap] = useState<Record<string, string>>({})
 
   const load = useCallback(async () => {
     try {
-      const r = await api.get<{ version: number; items: ConfigItem[] }>('/api/config')
+      const [r, pRes] = await Promise.all([
+        api.get<{ version: number; items: ConfigItem[] }>('/api/config'),
+        api.get<{ items: ProviderItem[] }>('/api/providers'),
+      ])
       setItems(r.items); setVersion(r.version)
       const d: Record<string, unknown> = {}
       r.items.forEach((i) => { d[i.key] = i.value })
       setDraft(d); resetReveal(); setError('')
+      // 从字幕源凭证字段构建映射：test_provider 为空表示该凭证不支持单独探测。
+      const testMap: Record<string, string> = {}
+      for (const p of pRes.items) {
+        for (const f of p.credential_fields) {
+          if (f.test_provider) testMap[f.key] = f.test_provider
+        }
+      }
+      setCredTestMap(testMap)
     } catch (e) { setError((e as Error).message) }
   }, [])
   useEffect(() => { load() }, [load])
@@ -109,11 +122,6 @@ export default function Settings({ push }: { push: ToastPush }) {
   if (items === null) return error ? <ErrorBox message={error} onRetry={load} /> : <Spinner />
 
   const groupItems = items.filter((i) => GROUPS.find((g) => g.key === activeGroup)?.match(i.key))
-  const credentialTestMap: Record<string, string> = {
-    'credentials.opensubtitles_api_key': 'opensubtitles_com',
-    'credentials.assrt_token': 'assrt',
-    'credentials.subdl_api_key': 'subdl',
-  }
 
   return (
     <div className="page">
@@ -148,9 +156,9 @@ export default function Settings({ push }: { push: ToastPush }) {
                     revealedValue={revealValue(item.key)}
                     onReveal={() => toggleReveal(item.key, String(draft[item.key] ?? ''), (m) => push(m, 'error'))}
                     onChange={(v) => setField(item.key, v)}
-                    testProvider={credentialTestMap[item.key]}
+                    testProvider={credTestMap[item.key]}
                     testState={testState[item.key]}
-                    onTest={() => testCredential(credentialTestMap[item.key], item.key)}
+                    onTest={() => testCredential(credTestMap[item.key], item.key)}
                     onTestFlare={item.key === 'providers.flaresolverr_url' ? () => testFlare(item.key) : undefined} />
                 ))}
               </div>
