@@ -27,6 +27,7 @@ from ...core.provider_base import (
     ProviderAdapter,
     ProviderError,
     QuotaExceeded,
+    SUBTITLE_EXTENSIONS,
     UnifiedScorer,
 )
 from ...core.quota import QuotaManager
@@ -36,8 +37,6 @@ _LANG_HINTS = {
     "en": ("en", "eng", "英"),
 }
 
-# 字幕文件扩展名：filelist 里只把这些后缀当可下载字幕。
-_SUB_EXTS = {".srt", ".ass", ".ssa", ".vtt"}
 # macOS 资源叉文件（._ 开头）不是字幕。
 _SKIP_FILE_PREFIXES = ("._",)
 
@@ -141,7 +140,7 @@ class AssrtProvider(ProviderAdapter):
             filename = str(item.get("f") or "")
             if not filename or filename.startswith(_SKIP_FILE_PREFIXES):
                 continue
-            if Path(filename).suffix.lower() not in _SUB_EXTS:
+            if Path(filename).suffix.lower() not in SUBTITLE_EXTENSIONS:
                 continue
             result.append((index, filename))
         return result
@@ -276,7 +275,7 @@ class AssrtProvider(ProviderAdapter):
             if target is not None:
                 url = target.get("url")
                 filename = str(target.get("f") or file_name)
-                if url and Path(filename).suffix.lower() in _SUB_EXTS:
+                if url and Path(filename).suffix.lower() in SUBTITLE_EXTENSIONS:
                     return DownloadedSubtitle.from_bytes(self._fetch(url), filename)
 
         # 兼容旧候选：没有文件标识时取第一个可下载字幕文件。
@@ -285,7 +284,7 @@ class AssrtProvider(ProviderAdapter):
                 continue
             url = item.get("url")
             filename = str(item.get("f") or "")
-            if not url or Path(filename).suffix.lower() not in _SUB_EXTS:
+            if not url or Path(filename).suffix.lower() not in SUBTITLE_EXTENSIONS:
                 continue
             return DownloadedSubtitle.from_bytes(self._fetch(url), filename)
         url = detail.get("url")

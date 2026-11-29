@@ -151,3 +151,44 @@ def test_status_filter_and_page_size(client_and_ctx):
     assert paged["total"] == 6
     assert paged["page_size"] == 100
     assert len(paged["items"]) == 6
+
+
+def test_upload_install_preserves_subtitle_extension(client_and_ctx, tmp_path):
+    """上传 .ass 应落盘为 .zh.ass，内容不变，并写入 Subtitle 记录供扫描识别。"""
+    from pathlib import Path
+
+    from sqlalchemy import create_engine, select, update
+    from sqlalchemy.orm import sessionmaker
+
+    from subangler.config import get_config_store
+    from subangler.core.models import Subtitle, Video
+
+    media_dir = tmp_path / "Show"
+    media_dir.mkdir()
+    video_file = media_dir / "E01.mkv"
+    video_file.touch()
+
+    engine = create_engine(f"sqlite:///{get_config_store().db_path}")
+    Session = sessionmaker(bind=engine)
+    with Session() as s:
+        s.execute(update(Video).where(Video.id == 1).values(path=str(video_file)))
+        s.commit()
+    engine.dispose()
+
+    content = b"[Script Info]\nTitle: test\n\n[Events]\nDialogue: test\n"
+    resp = client_and_ctx.post(
+        "/api/candidates/upload-install",
+        data={"video_id": "1", "language": "zh"},
+        files={"file": ("upload.zh.ass", content, "application/octet-stream")},
+    )
+    assert resp.status_code == 200, resp.text
+    target = Path(resp.json()["path"])
+    assert target == media_dir / "E01.zh.ass"
+    assert target.read_bytes() == content
+
+    engine = create_engine(f"sqlite:///{get_config_store().db_path}")
+    with Session() as s:
+        sub = s.execute(select(Subtitle).where(Subtitle.video_id == 1)).scalar_one()
+        assert sub.path == str(target)
+        assert s.get(Video, 1).status == "has_subtitle"
+    engine.dispose()

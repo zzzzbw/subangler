@@ -26,7 +26,8 @@ from guessit import guessit
 
 logger = logging.getLogger(__name__)
 
-_SUB_EXT = {".srt", ".ass", ".ssa", ".vtt", ".sub", ".smi"}
+# 全系统唯一的字幕扩展名白名单（各 Provider 与 API 共用）。
+SUBTITLE_EXTENSIONS = {".srt", ".ass", ".ssa", ".vtt", ".sub", ".smi"}
 
 
 class ProviderError(RuntimeError):
@@ -52,7 +53,7 @@ class DownloadedSubtitle:
     @classmethod
     def from_bytes(cls, data: bytes, filename: str = "") -> "DownloadedSubtitle":
         ext = Path(filename).suffix.lower()
-        if ext not in _SUB_EXT:
+        if ext not in SUBTITLE_EXTENSIONS:
             ext = ".srt"
         return cls(content=data, ext=ext)
 
@@ -277,7 +278,7 @@ def extract_subtitle_from_archive(data: bytes, fallback_name: str = "") -> Downl
                 name = info.filename
                 if name.startswith("/") or ".." in Path(name).parts:
                     continue  # zip-slip
-                if Path(name).suffix.lower() not in _SUB_EXT:
+                if Path(name).suffix.lower() not in SUBTITLE_EXTENSIONS:
                     continue
                 return DownloadedSubtitle.from_bytes(zf.read(info), name)
     except zipfile.BadZipFile:

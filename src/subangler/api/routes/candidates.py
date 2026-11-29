@@ -14,7 +14,7 @@ from sqlalchemy import func, or_, select, update
 from ...auth import require_user
 from ...config import get_config_store
 from ...core.models import CandidateRow, Subtitle, Video
-from ...core.provider_base import Candidate, ProviderError
+from ...core.provider_base import SUBTITLE_EXTENSIONS, Candidate, ProviderError
 from ...worker.tasks import TaskContext
 
 router = APIRouter(prefix="/api/candidates", tags=["candidates"], dependencies=[Depends(require_user)])
@@ -148,10 +148,14 @@ def install_candidate(candidate_id: int, payload: InstallRequest) -> dict:
 
     target = Path(video_path).parent / f"{Path(video_path).stem}.{payload.language}.srt"
     if payload.subtitle_path:
-        # 本地文件路径模式（用户上传/已下载）：直接复制并规范命名
+        # 本地文件路径模式（用户上传/已下载）：保留原始字幕格式
         source = Path(payload.subtitle_path)
         if not source.exists() or not source.is_file():
             raise HTTPException(status_code=400, detail="字幕文件不存在")
+        ext = source.suffix.lower()
+        if ext not in SUBTITLE_EXTENSIONS:
+            raise HTTPException(status_code=400, detail=f"不支持的字幕格式: {ext or '(无扩展名)'}")
+        target = Path(video_path).parent / f"{Path(video_path).stem}.{payload.language}{ext}"
         target.write_bytes(source.read_bytes())
     else:
         # 走 Provider 重新解析下载地址（地址有时效，不缓存）
@@ -183,9 +187,6 @@ def install_candidate(candidate_id: int, payload: InstallRequest) -> dict:
     return {"installed": True, "path": str(target), "provider": row_data["provider"]}
 
 
-_ALLOWED_SUB_EXT = {".srt", ".ass", ".ssa", ".vtt", ".sub"}
-
-
 @router.post("/upload-install")
 async def upload_install(
     video_id: int = Form(...),
@@ -198,7 +199,7 @@ async def upload_install(
     """
     ctx = _ctx()
     ext = Path(file.filename or "").suffix.lower()
-    if ext not in _ALLOWED_SUB_EXT:
+    if ext not in SUBTITLE_EXTENSIONS:
         raise HTTPException(status_code=400, detail=f"不支持的字幕格式: {ext or '(无扩展名)'}")
 
     with ctx.SessionLocal() as session:
@@ -216,7 +217,7 @@ async def upload_install(
         tmp_path = Path(tmp.name)
 
     try:
-        target = Path(video_path).parent / f"{Path(video_path).stem}.{language}.srt"
+        target = Path(video_path).parent / f"{Path(video_path).stem}.{language}{ext}"
         target.write_bytes(tmp_path.read_bytes())
     finally:
         tmp_path.unlink(missing_ok=True)
