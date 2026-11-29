@@ -120,9 +120,9 @@ def test_missing_any_filter(client_and_ctx):
     assert "/media/ExternalZH.mkv" not in all_paths
 
 
-def test_legacy_limit_param(client_and_ctx):
+def test_page_size_param(client_and_ctx):
     client = client_and_ctx
-    r = client.get("/api/videos?limit=2").json()
+    r = client.get("/api/videos?page_size=2").json()
     assert r["total"] == 7
     assert r["page_size"] == 2
     assert len(r["items"]) == 2

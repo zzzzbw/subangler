@@ -133,7 +133,7 @@ def test_combined_filters(client_and_ctx):
     assert by_video["items"][0]["score"] == 90
 
 
-def test_status_filter_and_legacy_limit(client_and_ctx):
+def test_status_filter_and_page_size(client_and_ctx):
     client = client_and_ctx
     # 安装一条后，status=installed 只剩 1 条
     assert client.post("/api/candidates/1/install", json={
@@ -146,8 +146,8 @@ def test_status_filter_and_legacy_limit(client_and_ctx):
     all_status = client.get("/api/candidates?status=all").json()
     assert all_status["total"] == 7
 
-    # 旧 limit 参数作为每页组数使用
-    legacy = client.get("/api/candidates?limit=100").json()
-    assert legacy["total"] == 6
-    assert legacy["page_size"] == 100
-    assert len(legacy["items"]) == 6
+    # page_size 作为每页组数使用
+    paged = client.get("/api/candidates?page_size=100").json()
+    assert paged["total"] == 6
+    assert paged["page_size"] == 100
+    assert len(paged["items"]) == 6
