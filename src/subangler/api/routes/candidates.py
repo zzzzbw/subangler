@@ -12,17 +12,12 @@ from pydantic import BaseModel
 from sqlalchemy import func, or_, select, update
 
 from ...auth import require_user
-from ...config import get_config_store
 from ...core.models import CandidateRow, Subtitle, Video
 from ...core.provider_base import SUBTITLE_EXTENSIONS, Candidate, ProviderError
 from ...worker.tasks import TaskContext
+from ..deps import get_ctx
 
 router = APIRouter(prefix="/api/candidates", tags=["candidates"], dependencies=[Depends(require_user)])
-
-
-def _ctx() -> TaskContext:
-    store = get_config_store()
-    return TaskContext(db_path=str(store.db_path), config_store=store)
 
 
 def _candidate_view(row: CandidateRow) -> dict[str, Any]:
@@ -47,6 +42,7 @@ def _candidate_view(row: CandidateRow) -> dict[str, Any]:
 
 @router.get("")
 def list_candidates(
+    ctx: TaskContext = Depends(get_ctx),
     video_id: int | None = None,
     language: str | None = None,
     status: str = "pending",
@@ -60,7 +56,6 @@ def list_candidates(
     - 分页按 (video_id, language) 分组，保证同一视频的候选不会被拆到两页。
     - total 为符合筛选的候选条数，groups 为分组数，pages 按分组数计算。
     """
-    ctx = _ctx()
     keyword = (q or "").strip()
     size = page_size
     conditions = []
@@ -126,8 +121,7 @@ class InstallRequest(BaseModel):
 
 
 @router.post("/{candidate_id}/install")
-def install_candidate(candidate_id: int, payload: InstallRequest) -> dict:
-    ctx = _ctx()
+def install_candidate(candidate_id: int, payload: InstallRequest, ctx: TaskContext = Depends(get_ctx)) -> dict:
     with ctx.SessionLocal() as session:
         row = session.get(CandidateRow, candidate_id)
         if not row:
@@ -189,6 +183,7 @@ def install_candidate(candidate_id: int, payload: InstallRequest) -> dict:
 
 @router.post("/upload-install")
 async def upload_install(
+    ctx: TaskContext = Depends(get_ctx),
     video_id: int = Form(...),
     language: str = Form(...),
     file: UploadFile = File(...),
@@ -197,7 +192,6 @@ async def upload_install(
 
     文件先写入临时目录，再用 install 的命名规则复制到视频同目录，防止路径穿越。
     """
-    ctx = _ctx()
     ext = Path(file.filename or "").suffix.lower()
     if ext not in SUBTITLE_EXTENSIONS:
         raise HTTPException(status_code=400, detail=f"不支持的字幕格式: {ext or '(无扩展名)'}")
@@ -236,8 +230,7 @@ async def upload_install(
 
 
 @router.post("/{candidate_id}/ignore")
-def ignore_candidate(candidate_id: int) -> dict:
-    ctx = _ctx()
+def ignore_candidate(candidate_id: int, ctx: TaskContext = Depends(get_ctx)) -> dict:
     with ctx.SessionLocal() as session:
         row = session.get(CandidateRow, candidate_id)
         if not row:

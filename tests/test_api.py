@@ -342,6 +342,21 @@ def test_delete_library_cascades_dependents(client):
         assert s.execute(select(DecisionLog)).scalars().all() == []
 
 
+def test_requests_reuse_single_task_context(client):
+    """路由依赖复用 lifespan 创建的 TaskContext，不再每请求建引擎。"""
+    from starlette.requests import Request
+
+    from subangler.api.deps import get_ctx
+
+    ctx = app.state.ctx
+    assert get_ctx(Request({"type": "http", "app": app, "headers": []})) is ctx
+    engine = ctx.engine
+    client.post("/api/auth/login", json={"username": "admin", "password": "test-password-123"})
+    assert client.get("/api/videos").status_code == 200
+    assert client.get("/api/jobs").status_code == 200
+    assert app.state.ctx.engine is engine
+
+
 def test_video_stats_and_options_not_truncated(client):
     """总览统计与下拉选项查询全库，不受旧的 1000 条截断影响。"""
     from sqlalchemy import create_engine, select

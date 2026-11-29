@@ -180,10 +180,11 @@ def api_env(tmp_path):
         video_id, cand_id = v.id, c.id
 
     from subangler.main import app
-    client = TestClient(app)
-    r = client.post("/api/auth/login", json={"username": "admin", "password": "pass12345"})
-    assert r.status_code == 200, r.text
-    yield client, db, video_id, cand_id
+    # 必须用上下文管理器启动 lifespan，否则 app.state.ctx 仍指向上一个测试的库。
+    with TestClient(app) as client:
+        r = client.post("/api/auth/login", json={"username": "admin", "password": "pass12345"})
+        assert r.status_code == 200, r.text
+        yield client, db, video_id, cand_id
     reset_config_store()
 
 

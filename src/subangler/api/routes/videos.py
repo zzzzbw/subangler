@@ -6,9 +6,9 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import and_, exists, func, or_, select
 
 from ...auth import require_user
-from ...config import get_config_store
 from ...core.models import Subtitle, Video
 from ...worker.tasks import TaskContext
+from ..deps import get_ctx
 
 router = APIRouter(prefix="/api/videos", tags=["videos"], dependencies=[Depends(require_user)])
 
@@ -21,11 +21,6 @@ _STATUS_GROUPS: dict[str, tuple[str, ...]] = {
     "embedded": ("embedded_subtitle",),
     "external": ("has_subtitle",),
 }
-
-
-def _ctx() -> TaskContext:
-    store = get_config_store()
-    return TaskContext(db_path=str(store.db_path), config_store=store)
 
 
 def _has_subtitle_lang(lang: str):
@@ -66,9 +61,8 @@ def _status_condition(status: str | None):
 
 
 @router.get("/stats")
-def video_stats() -> dict:
+def video_stats(ctx: TaskContext = Depends(get_ctx)) -> dict:
     """全库字幕统计（不截断），口径与总览页原先前端计算一致。"""
-    ctx = _ctx()
     has_zh = or_(_has_subtitle_lang("zh"), _has_embedded_lang("zh"))
     with ctx.SessionLocal() as session:
         total = session.execute(select(func.count()).select_from(Video)).scalar_one()
@@ -97,9 +91,8 @@ def video_stats() -> dict:
 
 
 @router.get("/options")
-def video_options() -> dict:
+def video_options(ctx: TaskContext = Depends(get_ctx)) -> dict:
     """轻量视频选项列表（供下拉框使用，不查询字幕明细）。"""
-    ctx = _ctx()
     with ctx.SessionLocal() as session:
         rows = session.execute(
             select(Video.id, Video.title, Video.path, Video.episode).order_by(Video.id)
@@ -114,6 +107,7 @@ def video_options() -> dict:
 
 @router.get("")
 def list_videos(
+    ctx: TaskContext = Depends(get_ctx),
     library_id: int | None = None,
     status: str | None = None,
     q: str | None = None,
@@ -126,7 +120,6 @@ def list_videos(
     - page / page_size：分页参数。
     - total：符合筛选条件的记录总数（非当页条数）。
     """
-    ctx = _ctx()
     keyword = (q or "").strip()
     size = page_size
     conditions = []

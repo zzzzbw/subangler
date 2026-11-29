@@ -16,13 +16,9 @@ from ...config import get_config_store
 from ...core.models import DecisionLog, Job
 from ...core.quota import QuotaManager
 from ...worker.tasks import TaskContext
+from ..deps import get_ctx
 
 router = APIRouter(prefix="/api/jobs", tags=["jobs"], dependencies=[Depends(require_user)])
-
-
-def _ctx() -> TaskContext:
-    store = get_config_store()
-    return TaskContext(db_path=str(store.db_path), config_store=store)
 
 
 class DownloadRequest(BaseModel):
@@ -31,10 +27,9 @@ class DownloadRequest(BaseModel):
 
 
 @router.post("/download")
-def create_download(payload: DownloadRequest) -> dict:
+def create_download(payload: DownloadRequest, ctx: TaskContext = Depends(get_ctx)) -> dict:
     if not payload.video_ids:
         raise HTTPException(status_code=400, detail="video_ids 不能为空")
-    ctx = _ctx()
     # 系统固定为单中文：无论调用方传什么语言都收敛为中文。
     body = {"video_ids": payload.video_ids, "languages": ["zh"]}
     job = Job(type="download_batch", payload_json=json.dumps(body), state="PENDING")
@@ -46,8 +41,7 @@ def create_download(payload: DownloadRequest) -> dict:
 
 
 @router.get("")
-def list_jobs(limit: int = Query(default=30, le=200)) -> dict:
-    ctx = _ctx()
+def list_jobs(ctx: TaskContext = Depends(get_ctx), limit: int = Query(default=30, le=200)) -> dict:
     with ctx.SessionLocal() as session:
         rows = session.execute(
             select(Job).order_by(desc(Job.id)).limit(limit)
@@ -64,8 +58,7 @@ def list_jobs(limit: int = Query(default=30, le=200)) -> dict:
 
 
 @router.get("/{job_id}")
-def get_job(job_id: int) -> dict:
-    ctx = _ctx()
+def get_job(job_id: int, ctx: TaskContext = Depends(get_ctx)) -> dict:
     with ctx.SessionLocal() as session:
         job = session.get(Job, job_id)
         if not job:
@@ -90,8 +83,7 @@ def _decision_dict(r: DecisionLog) -> dict:
 
 
 @router.get("/{job_id}/decisions")
-def job_decisions(job_id: int, limit: int = 200) -> dict:
-    ctx = _ctx()
+def job_decisions(job_id: int, ctx: TaskContext = Depends(get_ctx), limit: int = 200) -> dict:
     with ctx.SessionLocal() as session:
         # 取最近 limit 条，再按时间正序返回：大库扫描时也能看到最新的文件列表。
         rows = session.execute(
@@ -102,9 +94,8 @@ def job_decisions(job_id: int, limit: int = 200) -> dict:
 
 
 @router.get("/{job_id}/events")
-async def job_events(job_id: int) -> StreamingResponse:
+async def job_events(job_id: int, ctx: TaskContext = Depends(get_ctx)) -> StreamingResponse:
     """SSE 推送任务进度；任务结束后关闭。"""
-    ctx = _ctx()
 
     async def gen() -> AsyncGenerator[str, None]:
         last_state = None

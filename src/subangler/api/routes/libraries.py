@@ -13,16 +13,11 @@ from pydantic import BaseModel
 from sqlalchemy import delete, select
 
 from ...auth import require_user
-from ...config import get_config_store
 from ...core.models import CandidateRow, DecisionLog, Job, MediaLibrary, Subtitle, Video
 from ...worker.tasks import TaskContext
+from ..deps import get_ctx
 
 router = APIRouter(prefix="/api/libraries", tags=["libraries"], dependencies=[Depends(require_user)])
-
-
-def _ctx() -> TaskContext:
-    store = get_config_store()
-    return TaskContext(db_path=str(store.db_path), config_store=store)
 
 
 def _patterns(value: Any) -> list[str]:
@@ -118,16 +113,14 @@ def browse_directories(path: str = Query(default="")) -> dict:
 
 
 @router.get("")
-def list_libraries() -> dict:
-    ctx = _ctx()
+def list_libraries(ctx: TaskContext = Depends(get_ctx)) -> dict:
     with ctx.SessionLocal() as session:
         rows = session.execute(select(MediaLibrary)).scalars().all()
     return {"items": [_library_item(r) for r in rows]}
 
 
 @router.post("", status_code=201)
-def create_library(payload: LibraryCreate) -> dict:
-    ctx = _ctx()
+def create_library(payload: LibraryCreate, ctx: TaskContext = Depends(get_ctx)) -> dict:
     with ctx.SessionLocal() as session:
         existing = session.execute(
             select(MediaLibrary).where(MediaLibrary.root_path == payload.root_path)
@@ -144,9 +137,8 @@ def create_library(payload: LibraryCreate) -> dict:
 
 
 @router.patch("/{library_id}")
-def update_library(library_id: int, payload: LibraryUpdate) -> dict:
+def update_library(library_id: int, payload: LibraryUpdate, ctx: TaskContext = Depends(get_ctx)) -> dict:
     """逐库更新扫描配置：扫盘时间 / 排除规则 / 扫描深度 / 启停。"""
-    ctx = _ctx()
     with ctx.SessionLocal() as session:
         lib = session.get(MediaLibrary, library_id)
         if not lib:
@@ -170,8 +162,7 @@ def update_library(library_id: int, payload: LibraryUpdate) -> dict:
 
 
 @router.post("/{library_id}/scan")
-def trigger_scan(library_id: int) -> dict:
-    ctx = _ctx()
+def trigger_scan(library_id: int, ctx: TaskContext = Depends(get_ctx)) -> dict:
     with ctx.SessionLocal() as session:
         if not session.get(MediaLibrary, library_id):
             raise HTTPException(status_code=404, detail="媒体库不存在")
@@ -183,8 +174,7 @@ def trigger_scan(library_id: int) -> dict:
 
 
 @router.delete("/{library_id}")
-def delete_library(library_id: int) -> dict:
-    ctx = _ctx()
+def delete_library(library_id: int, ctx: TaskContext = Depends(get_ctx)) -> dict:
     with ctx.SessionLocal() as session:
         if not session.get(MediaLibrary, library_id):
             raise HTTPException(status_code=404, detail="媒体库不存在")

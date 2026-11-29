@@ -47,6 +47,7 @@ async def lifespan(app: FastAPI):
     store = get_config_store()
     init_auth_from_config(db_path=str(store.db_path))
     ctx = TaskContext(db_path=str(store.db_path), config_store=store)
+    app.state.ctx = ctx
     _worker = WorkerRunner(ctx)
     _scheduler = ScanScheduler(ctx)
     _worker.start()
@@ -58,6 +59,7 @@ async def lifespan(app: FastAPI):
             _scheduler.stop()
         if _worker:
             _worker.stop()
+        ctx.close()
 
 
 app = FastAPI(

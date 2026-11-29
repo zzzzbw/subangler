@@ -53,6 +53,11 @@ class TaskContext:
         self.SessionLocal = sessionmaker(bind=self.engine, expire_on_commit=False)
         self.quota = QuotaManager(self.db_path)
 
+    def close(self) -> None:
+        """释放进程级上下文持有的数据库连接池。"""
+        self.engine.dispose()
+        self.quota.engine.dispose()
+
     def orchestrator(self, progress: ProgressCB | None = None, job_id: int | None = None) -> DownloadOrchestrator:
         store = self.config_store
         enabled = list(store.get("providers.enabled") or [])
