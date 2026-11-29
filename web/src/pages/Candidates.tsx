@@ -1,22 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
 import { api } from '../api'
 import type { Candidate } from '../types'
 import { Badge, Card, Empty, ErrorBox, Spinner, baseName, langLabel, type ToastPush } from '../components/ui'
+import { useUrlQuery } from '../hooks/useUrlQuery'
 
 type VideoOption = { id: number; title: string | null; path: string; episode: number | null }
 
 const PAGE_SIZES = [10, 20, 50, 100]
 
 export default function Candidates({ push }: { push: ToastPush }) {
-  const [params, setParams] = useSearchParams()
-  const videoFilter = params.get('video') || ''
-  // 系统固定为单中文：候选筛选始终按中文，忽略 URL 上残留的语言参数。
-  const langFilter = 'zh'
-  const qParam = params.get('q') || ''
-  const page = Math.max(1, Number(params.get('page')) || 1)
-  const pageSize = PAGE_SIZES.includes(Number(params.get('size'))) ? Number(params.get('size')) : 20
-
   const [candidates, setCandidates] = useState<Candidate[] | null>(null)
   const [videos, setVideos] = useState<VideoOption[]>([])
   const [total, setTotal] = useState(0)
@@ -27,32 +19,12 @@ export default function Candidates({ push }: { push: ToastPush }) {
   const uploadRef = useRef<HTMLInputElement>(null)
   const [uploadVideo, setUploadVideo] = useState<number | null>(null)
 
-  // 搜索框本地值 + 防抖写回 URL。
-  const [searchInput, setSearchInput] = useState(qParam)
-  const paramsRef = useRef(params)
-  paramsRef.current = params
-  const qParamRef = useRef(qParam)
-  qParamRef.current = qParam
-  useEffect(() => { setSearchInput(qParam) }, [qParam])
-  useEffect(() => {
-    if (searchInput === qParamRef.current) return
-    const timer = setTimeout(() => {
-      const p = new URLSearchParams(paramsRef.current)
-      const value = searchInput.trim()
-      if (value) p.set('q', value); else p.delete('q')
-      p.delete('page')
-      setParams(p)
-    }, 300)
-    return () => clearTimeout(timer)
-  }, [searchInput, setParams])
-  // 分组数变化后页码越界则回到最后一页。
-  useEffect(() => {
-    if (pages > 0 && page > pages) {
-      const p = new URLSearchParams(params)
-      p.set('page', String(pages))
-      setParams(p)
-    }
-  }, [pages, page, params, setParams])
+  const { params, qParam, page, pageSize, searchInput, setSearchInput, updateParam, goPage } =
+    useUrlQuery({ pageSizes: PAGE_SIZES, defaultPageSize: 20, totalPages: pages })
+
+  const videoFilter = params.get('video') || ''
+  // 系统固定为单中文：候选筛选始终按中文，忽略 URL 上残留的语言参数。
+  const langFilter = 'zh'
 
   const load = useCallback(async () => {
     try {
@@ -71,19 +43,6 @@ export default function Candidates({ push }: { push: ToastPush }) {
     } catch (e) { setError((e as Error).message) }
   }, [videoFilter, langFilter, qParam, page, pageSize])
   useEffect(() => { load() }, [load])
-
-  function updateParam(key: string, value: string) {
-    const p = new URLSearchParams(params)
-    if (value) p.set(key, value); else p.delete(key)
-    p.delete('page')
-    setParams(p)
-  }
-
-  function goPage(next: number) {
-    const p = new URLSearchParams(params)
-    p.set('page', String(Math.max(1, Math.min(next, pages || 1))))
-    setParams(p)
-  }
 
   async function install(c: Candidate) {
     setBusyId(c.id)

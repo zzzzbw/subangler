@@ -1,14 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { useSearchParams, useNavigate } from 'react-router-dom'
+import { useCallback, useEffect, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { api } from '../api'
 import type { Video, Library } from '../types'
 import { Badge, Card, Empty, ErrorBox, Spinner, baseName, hasLanguage, langLabel, langMatches, type ToastPush } from '../components/ui'
+import { useUrlQuery } from '../hooks/useUrlQuery'
 
 type StatusFilter = 'all' | 'missing_any' | 'missing_zh' | 'has_subtitle' | 'embedded' | 'external' | 'needs_attention'
 const PAGE_SIZES = [20, 50, 100, 200]
 
 export default function Videos({ push }: { push: ToastPush }) {
-  const [params, setParams] = useSearchParams()
   const navigate = useNavigate()
   const [videos, setVideos] = useState<Video[] | null>(null)
   const [libs, setLibs] = useState<Library[]>([])
@@ -18,39 +18,12 @@ export default function Videos({ push }: { push: ToastPush }) {
   const [selected, setSelected] = useState<Set<number>>(new Set())
   const [downloading, setDownloading] = useState(false)
 
+  const { params, qParam, page, pageSize, searchInput, setSearchInput, updateParam, goPage } =
+    useUrlQuery({ pageSizes: PAGE_SIZES, defaultPageSize: 50, totalPages: pages })
+
   const status = (params.get('status') as StatusFilter) || 'all'
   const libraryId = params.get('library') || ''
-  const qParam = params.get('q') || ''
-  const page = Math.max(1, Number(params.get('page')) || 1)
-  const pageSize = PAGE_SIZES.includes(Number(params.get('size'))) ? Number(params.get('size')) : 50
   const focusVideo = Number(params.get('video')) || null
-
-  // 搜索框本地值 + 防抖写回 URL，避免每敲一个字就请求一次。
-  const [searchInput, setSearchInput] = useState(qParam)
-  const paramsRef = useRef(params)
-  paramsRef.current = params
-  const qParamRef = useRef(qParam)
-  qParamRef.current = qParam
-  useEffect(() => { setSearchInput(qParam) }, [qParam])
-  useEffect(() => {
-    if (searchInput === qParamRef.current) return
-    const timer = setTimeout(() => {
-      const p = new URLSearchParams(paramsRef.current)
-      const value = searchInput.trim()
-      if (value) p.set('q', value); else p.delete('q')
-      p.delete('page') // 搜索条件变化回到第一页
-      setParams(p)
-    }, 300)
-    return () => clearTimeout(timer)
-  }, [searchInput, setParams])
-  // 数据变化后页码越界则回到最后一页。
-  useEffect(() => {
-    if (pages > 0 && page > pages) {
-      const p = new URLSearchParams(params)
-      p.set('page', String(pages))
-      setParams(p)
-    }
-  }, [pages, page, params, setParams])
 
   const load = useCallback(async () => {
     try {
@@ -67,19 +40,6 @@ export default function Videos({ push }: { push: ToastPush }) {
     } catch (e) { setError((e as Error).message) }
   }, [libraryId, status, qParam, page, pageSize])
   useEffect(() => { load() }, [load])
-
-  function updateParam(key: string, value: string, resetPage = true) {
-    const p = new URLSearchParams(params)
-    if (value) p.set(key, value); else p.delete(key)
-    if (resetPage) p.delete('page')
-    setParams(p)
-  }
-
-  function goPage(next: number) {
-    const p = new URLSearchParams(params)
-    p.set('page', String(Math.max(1, Math.min(next, pages || 1))))
-    setParams(p)
-  }
 
   async function batchDownload() {
     if (!selected.size) return
