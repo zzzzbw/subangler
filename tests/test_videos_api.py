@@ -31,9 +31,9 @@ def client_and_ctx(tmp_path, monkeypatch):
         session.flush()
         videos = [
             Video(library_id=lib.id, path="/media/ShowA/S01E01.mkv", title="Fallout", status="has_subtitle"),
-            Video(library_id=lib.id, path="/media/ShowA/S01E02.mkv", title="Fallout", status="missing"),
+            Video(library_id=lib.id, path="/media/ShowA/S01E02.mkv", title="Fallout", status="scanned"),
             Video(library_id=lib.id, path="/media/ShowB/S02E01.mkv", title="Breaking Bad", status="needs_attention"),
-            Video(library_id=lib.id, path="/media/ShowB/S02E02.mkv", title="Breaking Bad", status="failed"),
+            Video(library_id=lib.id, path="/media/ShowB/S02E02.mkv", title="Breaking Bad", status="scanned"),
             Video(library_id=lib.id, path="/media/Movie.2024.mp4", title="The Matrix", status="scanned"),
             # 中文样本：一条内嵌中文、一条外挂中文，用于「缺失中文」筛选
             Video(library_id=lib.id, path="/media/EmbeddedZH.mkv", title="EmbeddedZH",
@@ -85,17 +85,16 @@ def test_fuzzy_search_on_title_and_path(client_and_ctx):
 
 def test_status_groups_and_combined_filters(client_and_ctx):
     client = client_and_ctx
-    # 复合状态：仅缺字幕 = missing/pending/needs_attention/failed
-    assert client.get("/api/videos?status=missing").json()["total"] == 3
-    assert client.get("/api/videos?status=needs_attention").json()["total"] == 2
+    # 真实四状态：字幕异常仅 needs_attention
+    assert client.get("/api/videos?status=needs_attention").json()["total"] == 1
     # 已有字幕组 = has_subtitle(2) + embedded_subtitle(1)
     assert client.get("/api/videos?status=has_subtitle").json()["total"] == 3
-    # 具体状态仍可精确筛选
-    assert client.get("/api/videos?status=failed").json()["total"] == 1
+    # 具体状态仍可精确筛选：scanned(3) = ShowA S01E02 + ShowB S02E02 + Movie
+    assert client.get("/api/videos?status=scanned").json()["total"] == 3
     # 状态 + 搜索 + 分页组合
-    r = client.get("/api/videos?status=missing&q=showb&page=1&page_size=1").json()
-    assert r["total"] == 2
-    assert r["pages"] == 2
+    r = client.get("/api/videos?status=scanned&q=showb&page=1&page_size=1").json()
+    assert r["total"] == 1
+    assert r["pages"] == 1
     assert len(r["items"]) == 1
 
 
@@ -107,17 +106,6 @@ def test_missing_chinese_filter(client_and_ctx):
     paths = [v["path"] for v in r["items"]]
     assert "/media/EmbeddedZH.mkv" not in paths
     assert "/media/ExternalZH.mkv" not in paths
-
-
-def test_missing_any_filter(client_and_ctx):
-    client = client_and_ctx
-    # 缺任一配置语言(zh/en)：两条中文齐全的样本应被排除，其余 5 条命中
-    r = client.get("/api/videos?status=missing_any").json()
-    assert r["total"] == 5
-    # 逐条核对两条齐全样本不在结果里（用分页取全）
-    all_paths = [v["path"] for v in client.get("/api/videos?status=missing_any&page_size=100").json()["items"]]
-    assert "/media/EmbeddedZH.mkv" not in all_paths
-    assert "/media/ExternalZH.mkv" not in all_paths
 
 
 def test_page_size_param(client_and_ctx):

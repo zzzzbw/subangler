@@ -295,10 +295,8 @@ class ConfigStore:
                     continue
                 row = session.get(AppConfig, cfg_key)
                 if row is None:
-                    entry = ConfigEntry(cfg_key, "str", _is_sensitive(cfg_key), "")
-                    DEFAULTS.setdefault(cfg_key, entry)
-                    row = AppConfig(key=cfg_key, value_json='""', value_type="str", sensitive=entry.sensitive)
-                    session.add(row)
+                    # _bootstrap_defaults() 已为所有 DEFAULTS 键建行；映射键缺失说明数据损坏。
+                    raise ConfigError(f"配置主键缺失: {cfg_key}")
                 current = json.loads(row.value_json or '""')
                 if current not in (None, "", [], {}):
                     continue

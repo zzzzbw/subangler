@@ -99,7 +99,7 @@ export default function Jobs({ push }: { push: ToastPush }) {
   // 但按处理顺序紧跟在该集的 download_result 之前，因此用 download_result 作为分组边界。
   const EPISODE_STEPS = new Set([
     'provider_searched', 'provider_search_failed', 'scored', 'selection', 'downloaded',
-    'download_failed', 'below_threshold', 'no_candidate', 'provider_throttled', 'save_failed', 'skip_existing',
+    'download_failed', 'below_threshold', 'provider_throttled', 'skip_existing',
   ])
   const globalLogs = otherDecisions.filter((d) => !EPISODE_STEPS.has(d.step))
   const episodeLogs = otherDecisions.filter((d) => EPISODE_STEPS.has(d.step))
@@ -452,9 +452,10 @@ function splitPath(path: string): { name: string; dir: string } {
 function stepLabel(step: string): string {
   const map: Record<string, string> = {
     scan: '扫描完成', scan_file: '扫描文件', download_result: '下载详情', download_summary: '下载汇总',
-    refine: '元数据', search: '搜索', searched: '搜索完成', scored: '评分', selection: '选片',
-    downloaded: '已下载', download_failed: '下载失败', below_threshold: '评分不足', no_candidate: '无候选',
-    save_failed: '落盘失败', provider_throttled: '源熔断', skip_existing: '跳过已有',
+    scored: '评分', selection: '选片',
+    downloaded: '已下载', download_failed: '下载失败', below_threshold: '评分不足',
+    provider_throttled: '源熔断', skip_existing: '跳过已有',
   }
+  // 后端新增的 step 未在此登记时显示原文，避免空白。
   return map[step] || step
 }

@@ -14,11 +14,6 @@ export interface ConfigItem {
   masked: boolean
 }
 
-export interface ConfigResponse {
-  version: number
-  items: ConfigItem[]
-}
-
 export interface ConfigAuditItem {
   id: number
   key: string
@@ -64,7 +59,7 @@ export interface Video {
 export interface Job {
   id: number
   type: string
-  state: 'PENDING' | 'RUNNING' | 'SUCCESS' | 'PARTIAL' | 'FAILED' | 'SKIPPED'
+  state: 'PENDING' | 'RUNNING' | 'SUCCESS' | 'PARTIAL' | 'FAILED'
   progress: number
   error_code: string | null
   error_message: string | null

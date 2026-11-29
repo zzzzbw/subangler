@@ -5,7 +5,7 @@ import type { Video, Library } from '../types'
 import { Badge, Card, Empty, ErrorBox, Spinner, Pager, PageHead, baseName, hasLanguage, isAbnormal, langLabel, langMatches, type ToastPush } from '../components/ui'
 import { useUrlQuery } from '../hooks/useUrlQuery'
 
-type StatusFilter = 'all' | 'missing_any' | 'missing_zh' | 'has_subtitle' | 'embedded' | 'external' | 'needs_attention'
+type StatusFilter = 'all' | 'missing_zh' | 'has_subtitle' | 'embedded' | 'external' | 'needs_attention'
 const PAGE_SIZES = [20, 50, 100, 200]
 
 export default function Videos({ push }: { push: ToastPush }) {
@@ -58,8 +58,6 @@ export default function Videos({ push }: { push: ToastPush }) {
   const pageIds = videos.map((v) => v.id)
   const allPageSelected = pageIds.length > 0 && pageIds.every((id) => selected.has(id))
   const focusOnPage = focusVideo != null && pageIds.includes(focusVideo)
-  // 系统固定为单中文：筛选与下载按钮口径同步收敛为中文。
-  const shownLangs = ['zh']
 
   return (
     <div className="page">
@@ -107,7 +105,7 @@ export default function Videos({ push }: { push: ToastPush }) {
               <span className="col-actions">操作</span>
             </div>
             {videos.map((v) => (
-              <VideoRow key={v.id} video={v} langs={shownLangs} selected={selected.has(v.id)}
+              <VideoRow key={v.id} video={v} selected={selected.has(v.id)}
                 focused={focusVideo === v.id} onToggle={() => toggle(v.id)} push={push} onChanged={load} />
             ))}
           </div>
@@ -130,11 +128,13 @@ export default function Videos({ push }: { push: ToastPush }) {
   }
 }
 
-function VideoRow({ video, langs, selected, focused, onToggle, push, onChanged }: {
-  video: Video; langs: string[]; selected: boolean; focused: boolean
+function VideoRow({ video, selected, focused, onToggle, push, onChanged }: {
+  video: Video; selected: boolean; focused: boolean
   onToggle: () => void; push: ToastPush; onChanged: () => void
 }) {
   const [busy, setBusy] = useState(false)
+  // 系统固定为单中文：语言维度不再泛化，直接按中文渲染与判断。
+  const langs = ['zh']
   useEffect(() => {
     if (focused) document.getElementById(`video-${video.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
   }, [focused, video.id])
@@ -187,14 +187,15 @@ function VideoRow({ video, langs, selected, focused, onToggle, push, onChanged }
   )
 }
 
+// 历史库可能残留 missing/pending/failed 等旧状态；后端已不再写入，仅在展示时兜底。
 function isMissing(v: Video): boolean {
-  return ['missing', 'pending', 'needs_attention', 'failed'].includes(v.status)
+  return ['missing', 'pending'].includes(v.status)
 }
 function statusLabel(s: string): string {
   const map: Record<string, string> = {
     has_subtitle: '外挂已有', embedded_subtitle: '内嵌已有',
-    missing: '缺字幕', pending: '待处理', needs_attention: '字幕异常',
-    failed: '字幕异常', skipped: '已跳过', scanned: '已扫描',
+    needs_attention: '字幕异常', scanned: '已扫描',
   }
+  // 兜底：旧数据的历史状态值直接显示原文，避免空白。
   return map[s] || s
 }

@@ -23,14 +23,12 @@ export default function Candidates({ push }: { push: ToastPush }) {
     useUrlQuery({ pageSizes: PAGE_SIZES, defaultPageSize: 20, totalPages: pages })
 
   const videoFilter = params.get('video') || ''
-  // 系统固定为单中文：候选筛选始终按中文，忽略 URL 上残留的语言参数。
-  const langFilter = 'zh'
 
   const load = useCallback(async () => {
     try {
-      const query = new URLSearchParams({ page: String(page), page_size: String(pageSize) })
+      // 系统固定为单中文：候选筛选始终按中文，忽略 URL 上残留的语言参数。
+      const query = new URLSearchParams({ page: String(page), page_size: String(pageSize), language: 'zh' })
       if (videoFilter) query.set('video_id', videoFilter)
-      if (langFilter) query.set('language', langFilter)
       if (qParam) query.set('q', qParam)
       const [cRes, vRes] = await Promise.all([
         api.get<{ items: Candidate[]; total: number; groups: number; pages: number }>(`/api/candidates?${query}`),
@@ -41,7 +39,7 @@ export default function Candidates({ push }: { push: ToastPush }) {
       setVideos(vRes.items)
       setError('')
     } catch (e) { setError((e as Error).message) }
-  }, [videoFilter, langFilter, qParam, page, pageSize])
+  }, [videoFilter, qParam, page, pageSize])
   useEffect(() => { load() }, [load])
 
   async function install(c: Candidate) {

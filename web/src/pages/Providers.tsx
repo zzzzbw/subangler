@@ -235,7 +235,7 @@ export default function Providers({ push }: { push: ToastPush }) {
         <div className="provider-list">
           {sorted.map((p, idx) => {
             const q = quotaDetail[p.name]
-            const isAbnormal = p.state === 'BROKEN' || p.state === 'THROTTLED'
+            const isAbnormal = p.state === 'THROTTLED'
             const hasCred = p.credential_fields.length > 0
             const draftChanged = p.credential_fields.some((f) => (credDraft[f.key] ?? f.masked) !== f.masked)
             return (
@@ -332,7 +332,7 @@ export default function Providers({ push }: { push: ToastPush }) {
 }
 
 function stateLabel(s: string): string {
-  const map: Record<string, string> = { OK: '健康', THROTTLED: '限流中', BROKEN: '已熔断' }
+  const map: Record<string, string> = { OK: '健康', THROTTLED: '限流中' }
   return map[s] || s
 }
 function formatTime(iso: string): string {

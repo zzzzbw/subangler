@@ -119,7 +119,7 @@ class ProviderHealth(Base):
     __tablename__ = "provider_health"
 
     provider = Column(String(64), primary_key=True)
-    state = Column(String(16), nullable=False, default="OK")  # OK | THROTTLED | BROKEN
+    state = Column(String(16), nullable=False, default="OK")  # OK | THROTTLED（熔断冷却；BROKEN 为历史幻影值，从不写入）
     fail_count = Column(Integer, nullable=False, default=0)
     cooldown_until = Column(DateTime, nullable=True)
     last_check = Column(DateTime, nullable=True)

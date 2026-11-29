@@ -12,10 +12,11 @@ from ..deps import get_ctx
 
 router = APIRouter(prefix="/api/videos", tags=["videos"], dependencies=[Depends(require_user)])
 
-# 前端筛选标签 -> 后端实际状态集合。保持与 Videos.tsx 的 isMissing/status 语义一致。
+# 前端筛选标签 -> 后端实际状态集合。
+# 视频真实状态只有四种：scanned / has_subtitle / embedded_subtitle / needs_attention；
+# missing / pending / failed 是历史幻影值，后端从不写入，仅旧库数据可能残留。
 _STATUS_GROUPS: dict[str, tuple[str, ...]] = {
-    "missing": ("missing", "pending", "needs_attention", "failed"),
-    "needs_attention": ("needs_attention", "failed"),
+    "needs_attention": ("needs_attention",),
     # 「已有字幕」= 内嵌轨已有 或 外挂文件已有；另提供两个细分筛选。
     "has_subtitle": ("has_subtitle", "embedded_subtitle"),
     "embedded": ("embedded_subtitle",),
@@ -50,9 +51,6 @@ def _status_condition(status: str | None):
     if not status:
         return None
     if status == "missing_zh":
-        return _missing_lang_condition("zh")
-    if status == "missing_any":
-        # 系统固定为单中文：缺字幕即缺中文字幕，与首页覆盖率/缺失字幕卡片一致。
         return _missing_lang_condition("zh")
     group = _STATUS_GROUPS.get(status)
     if group:

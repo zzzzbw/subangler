@@ -150,7 +150,6 @@ a { color: inherit; text-decoration: none; }
 .stat-warn { color: var(--warn); }
 .stat-error { color: var(--error); }
 .stat-sub { font-size: 12px; color: var(--muted); }
-.grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
 .grid-1 { display: grid; grid-template-columns: 1fr; gap: 16px; }
 .grid-jobs { display: grid; grid-template-columns: 340px 1fr; gap: 16px; align-items: start; }
 
@@ -214,12 +213,6 @@ textarea.config-input { font-family: ui-monospace, "SF Mono", Menlo, Consolas, m
 .login-foot { text-align: center; font-size: 11px; color: var(--muted); margin: 20px 0 0; }
 
 /* ---------- Dashboard ---------- */
-.lang-gaps { display: flex; flex-direction: column; gap: 14px; }
-.lang-gap-row { display: grid; grid-template-columns: 72px 1fr 52px; align-items: center; gap: 12px; }
-.lang-name { font-size: 13px; font-weight: 500; }
-.bar { height: 8px; background: #eef1f5; border-radius: 999px; overflow: hidden; }
-.bar-fill { height: 100%; background: linear-gradient(90deg, var(--primary), #60a5fa); border-radius: 999px; transition: width .3s; }
-.lang-count { font-size: 12px; color: var(--muted); text-align: right; }
 .health-summary { display: flex; gap: 18px; font-size: 12px; color: var(--text-2); margin-bottom: 14px; }
 .health-summary span { display: flex; align-items: center; gap: 6px; }
 .check-list, .decision-list, .audit-list { display: flex; flex-direction: column; }
@@ -306,10 +299,8 @@ textarea.config-input { font-family: ui-monospace, "SF Mono", Menlo, Consolas, m
 .download-legacy small { color: var(--muted); }
 .download-result-block { margin-bottom: 14px; }
 .download-result-head { font-size: 11px; color: var(--muted); margin: 4px 0 6px; }
-.download-result-list { max-height: 300px; overflow-y: auto; border: 1px solid var(--border); border-radius: var(--radius-sm); }
 .download-result-row { display: flex; align-items: center; gap: 8px; padding: 7px 10px; font-size: 12px; border-bottom: 1px solid var(--surface-2); }
 .download-result-row:last-child { border-bottom: 0; }
-.download-video { flex: 0 1 32%; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .download-detail { flex: 1; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .download-provider { color: var(--muted); }
 .episode-list { display: flex; flex-direction: column; gap: 10px; max-height: 420px; overflow-y: auto; }
@@ -403,7 +394,7 @@ textarea.config-input { font-family: ui-monospace, "SF Mono", Menlo, Consolas, m
 /* ---------- Responsive ---------- */
 @media (max-width: 1100px) {
   .stat-grid { grid-template-columns: repeat(2, 1fr); }
-  .grid-2, .grid-jobs { grid-template-columns: 1fr; }
+  .grid-jobs { grid-template-columns: 1fr; }
   .video-row { grid-template-columns: 32px 1fr 100px 90px; }
   .col-langs { display: none; }
 }

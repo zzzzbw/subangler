@@ -115,14 +115,6 @@ class WorkerRunner:
                     job_id,
                     progress,
                 )
-            elif job_type == "retry_failed":
-                from ..core.models import Video
-
-                with self.ctx.SessionLocal() as session:
-                    ids = [v.id for v in session.execute(
-                        select(Video).where(Video.status.in_(["missing", "needs_attention"]))
-                    ).scalars().all()]
-                run_download_batch(self.ctx, ids, payload.get("languages"), job_id, progress)
             else:
                 set_job_state(self.ctx, job_id, "FAILED", error_code="UNKNOWN_JOB_TYPE",
                               error_message=f"未知任务类型: {job_type}")

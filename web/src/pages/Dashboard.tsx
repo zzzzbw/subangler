@@ -41,10 +41,10 @@ export default function Dashboard({ push }: { push: ToastPush }) {
   const hasSub = stats.has_subtitle
   const missingZh = stats.missing_zh
   const coverage = stats.coverage
-  // 字幕异常 = 自动下载彻底失败的剧集（needs_attention / failed），由下载任务回写状态。
+  // 字幕异常 = 自动下载彻底失败的剧集（needs_attention），由下载任务回写状态。
   const abnormal = videos.filter(isAbnormal)
   const enabledProviders = providers.filter((p) => p.enabled)
-  const brokenProviders = providers.filter((p) => p.state === 'BROKEN' || p.state === 'THROTTLED')
+  const brokenProviders = providers.filter((p) => p.state === 'THROTTLED')
 
   async function quickScanAll() {
     setTriggerBusy(true)

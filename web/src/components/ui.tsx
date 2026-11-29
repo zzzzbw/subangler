@@ -101,9 +101,9 @@ export function langMatches(code: string, lang: string): boolean {
   return false
 }
 
-/** 字幕异常：自动下载彻底失败的剧集（needs_attention / failed）。 */
+/** 字幕异常：自动下载彻底失败的剧集（needs_attention）。历史 failed 值由 isMissing 兜底。 */
 export function isAbnormal(video: Video): boolean {
-  return video.status === 'needs_attention' || video.status === 'failed'
+  return video.status === 'needs_attention'
 }
 
 /** 视频是否拥有某语言字幕：外挂字幕文件 或 内嵌字幕轨任一命中即算有。 */
@@ -204,8 +204,8 @@ export function baseName(path: string): string {
 export function stateTone(state: string): string {
   if (state === 'SUCCESS' || state === 'ok') return 'ok'
   if (state === 'PARTIAL' || state === 'warn' || state === 'RUNNING') return 'warn'
-  if (state === 'FAILED' || state === 'fail' || state === 'BROKEN') return 'error'
-  if (state === 'PENDING' || state === 'SKIPPED' || state === 'THROTTLED') return 'muted'
+  if (state === 'FAILED' || state === 'fail') return 'error'
+  if (state === 'PENDING' || state === 'THROTTLED') return 'muted'
   return 'default'
 }
 

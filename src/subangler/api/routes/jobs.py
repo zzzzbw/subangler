@@ -123,7 +123,7 @@ async def job_events(job_id: int, ctx: TaskContext = Depends(get_ctx)) -> Stream
                 if state_key != last_state:
                     last_state = state_key
                     yield f"event: job.progress\ndata: {json.dumps(snapshot, ensure_ascii=False)}\n\n"
-                if job.state in ("SUCCESS", "PARTIAL", "FAILED", "SKIPPED"):
+                if job.state in ("SUCCESS", "PARTIAL", "FAILED"):
                     yield f"event: job.done\ndata: {json.dumps(snapshot, ensure_ascii=False)}\n\n"
                     return
             await asyncio.sleep(1)
