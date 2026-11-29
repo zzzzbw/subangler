@@ -14,7 +14,9 @@ from subangler.doctor import (
     DoctorReport,
     check_flaresolverr,
     check_media_paths,
+    check_providers,
     probe_flaresolverr,
+    probe_provider,
 )
 
 
@@ -137,6 +139,96 @@ def test_probe_flaresolverr_non_flaresolverr_response(monkeypatch):
     ok, detail = probe_flaresolverr("http://other.local")
     assert ok is False
     assert "非 FlareSolverr" in detail
+
+
+# ---------------- Provider 自检复用「测试」按钮逻辑 ----------------
+
+class _ProviderStore:
+    def __init__(self, enabled, db_path, secret=None):
+        self._enabled = enabled
+        self.db_path = db_path
+        self._secret = secret
+
+    def get(self, key):
+        if key == "providers.enabled":
+            return self._enabled
+        return None
+
+    def get_secret(self, key):
+        return self._secret
+
+
+def _patch_provider_store(monkeypatch, enabled, db_path, secret=None):
+    import subangler.doctor as doctor
+
+    monkeypatch.setattr(doctor, "get_config_store", lambda: _ProviderStore(enabled, db_path, secret))
+
+
+def test_check_providers_uses_custom_check_connection(monkeypatch, tmp_path):
+    import subangler.doctor as doctor
+    from subangler.providers.custom import factory
+
+    class FakeProvider:
+        def check_connection(self):
+            return True, "连接正常，剩余配额 5"
+
+    _patch_provider_store(monkeypatch, ["assrt"], tmp_path / "q.db")
+    monkeypatch.setattr(factory, "build_custom_provider", lambda name, store, quota: FakeProvider())
+
+    def fail_get(*args, **kwargs):
+        raise AssertionError("自检不应再使用硬编码 URL 探测")
+
+    monkeypatch.setattr(httpx, "get", fail_get)
+
+    report = DoctorReport()
+    doctor.check_providers(report)
+    check = report.checks[0]
+    assert check.name == "provider.assrt"
+    assert check.status == OK
+    assert "剩余配额 5" in check.detail
+
+
+def test_probe_provider_custom_failure_is_warn(monkeypatch, tmp_path):
+    from subangler.providers.custom import factory
+
+    class FakeProvider:
+        def check_connection(self):
+            return False, "HTTP 301"
+
+    monkeypatch.setattr(factory, "build_custom_provider", lambda name, store, quota: FakeProvider())
+    ok, message = probe_provider("assrt", store=_ProviderStore([], tmp_path / "q.db"))
+    assert ok is False
+    assert message == "HTTP 301"
+
+
+def test_probe_provider_missing_credential(monkeypatch, tmp_path):
+    from subangler.providers.custom import factory
+
+    monkeypatch.setattr(factory, "build_custom_provider", lambda name, store, quota: None)
+    ok, message = probe_provider("assrt", store=_ProviderStore([], tmp_path / "q.db"))
+    assert ok is False
+    assert "未配置凭证" in message
+
+
+def test_check_providers_native_alias_is_deduped(monkeypatch, tmp_path):
+    import subliminal
+
+    class FakePool:
+        def __init__(self, providers):
+            assert providers == ["opensubtitlescom"]
+
+        def terminate(self):
+            pass
+
+    _patch_provider_store(monkeypatch, ["opensubtitles_com", "opensubtitlescom"], tmp_path / "q.db", "key")
+    monkeypatch.setattr(subliminal, "ProviderPool", FakePool)
+
+    report = DoctorReport()
+    check_providers(report)
+    assert len(report.checks) == 1
+    assert report.checks[0].name == "provider.opensubtitlescom"
+    assert report.checks[0].status == OK
+    assert "已配置凭证" in report.checks[0].detail
 
 
 # ---------------- 媒体库路径自检（读 media_library 表） ----------------

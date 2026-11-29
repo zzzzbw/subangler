@@ -6,12 +6,20 @@ import { Badge, Card, Dot, Empty, ErrorBox, Spinner, useToasts } from '../compon
 type ToastPush = ReturnType<typeof useToasts>['push']
 type CredField = ProviderItem['credential_fields'][number]
 
+// ASSRT 等源的远端配额接口只返回当前剩余值；以远端为准确认展示该数字。
+function remoteRemaining(remote: Record<string, unknown> | undefined): number | null {
+  const raw = remote?.remaining
+  if (raw === null || raw === undefined || raw === '') return null
+  const value = Number(raw)
+  return Number.isFinite(value) ? value : null
+}
+
 export default function Providers({ push }: { push: ToastPush }) {
   const [items, setItems] = useState<ProviderItem[] | null>(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState<string | null>(null)
   const [dragName, setDragName] = useState<string | null>(null)
-  const [quotaDetail, setQuotaDetail] = useState<Record<string, { local: Record<string, { count: number; remaining: number | null; reset_at: string | null }>; remote: Record<string, unknown> }>>({})
+  const [quotaDetail, setQuotaDetail] = useState<Record<string, { remote: Record<string, unknown> }>>({})
   const [credOpen, setCredOpen] = useState<string | null>(null)
   const [credDraft, setCredDraft] = useState<Record<string, string>>({})
   const [credRevealed, setCredRevealed] = useState<Record<string, string>>({})
@@ -106,7 +114,7 @@ export default function Providers({ push }: { push: ToastPush }) {
 
   async function viewQuota(p: ProviderItem) {
     try {
-      type QuotaInfo = { local: Record<string, { count: number; remaining: number | null; reset_at: string | null }>; remote: Record<string, unknown> }
+      type QuotaInfo = { remote: Record<string, unknown> }
       const r = await api.get<QuotaInfo>(`/api/providers/${encodeURIComponent(p.name)}/quota`)
       setQuotaDetail((prev) => ({ ...prev, [p.name]: r }))
     } catch (e) { push((e as Error).message, 'error') }
@@ -289,14 +297,12 @@ export default function Providers({ push }: { push: ToastPush }) {
                         </button>
                       )}
                     </div>
-                    {q && <div className="provider-quota">
-                      <span className="muted">本地配额：</span>
-                      {Object.keys(q.local || {}).length === 0 ? '无记录' : Object.entries(q.local).map(([action, v]) => {
-                        const info = v as { count: number; remaining: number | null; reset_at: string | null }
-                        return <span key={action} className="score-chip">{action}: {info.count}{info.remaining != null ? ` / 剩 ${info.remaining}` : ''}</span>
-                      })}
-                      {q.remote && Object.keys(q.remote).length > 0 && <span className="muted">远端已同步</span>}
-                    </div>}
+                    {q && (() => {
+                      const remaining = remoteRemaining(q.remote)
+                      if (remaining !== null) return <div className="provider-quota"><span className="score-chip">远端剩余：{remaining}</span></div>
+                      if (q.remote && Object.keys(q.remote).length > 0) return <div className="provider-quota"><span className="muted">远端已同步</span></div>
+                      return null
+                    })()}
                   </div>
                   <div className="provider-actions">
                     <button className={`toggle ${p.enabled ? 'on' : ''}`} onClick={() => toggle(p)} disabled={busy === p.name}

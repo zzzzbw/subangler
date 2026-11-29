@@ -17,7 +17,7 @@ from typing import Any
 
 from sqlalchemy import create_engine, text
 
-from .config import get_config_store, normalize_flaresolverr_url
+from .config import get_config_store, normalize_flaresolverr_url, normalize_provider_name
 
 OK = "ok"
 WARN = "warn"
@@ -215,57 +215,79 @@ def check_flaresolverr(report: DoctorReport, probe: bool = True) -> None:
         report.checks.append(CheckResult("flaresolverr", WARN, detail, "确认服务已启动、地址指向 FlareSolverr"))
 
 
-def check_providers(report: DoctorReport) -> None:
-    import httpx
+# 需要凭证的原生源 → 配置 key（仅用于测试时提示，不参与探测本身）
+_NATIVE_NEEDS_CRED = {
+    "opensubtitlescom": "credentials.opensubtitles_api_key",
+    "opensubtitlescomvip": "credentials.opensubtitles_api_key",
+}
 
+
+def probe_provider(name: str, store: Any | None = None, quota: Any | None = None) -> tuple[bool, str]:
+    """字幕源「测试」按钮与系统自检共用的探测逻辑。
+
+    - 自建源（ASSRT/SubDL/Zimuku）：走各自的 check_connection()，使用真实接口与凭证协议。
+    - 原生源：验证 Subliminal 插件可加载，并提示凭证状态。
+
+    本函数不写配额账本、不触发熔断；自检频繁调用不应污染下载统计。
+    """
+    from .core.quota import QuotaManager
+    from .providers.custom.factory import CUSTOM_PROVIDER_NAMES, build_custom_provider
+
+    store = store or get_config_store()
+    key = normalize_provider_name(name)
+    if key in CUSTOM_PROVIDER_NAMES:
+        quota = quota or QuotaManager(str(store.db_path))
+        provider = build_custom_provider(key, store, quota)
+        if not provider:
+            return False, f"{key} 未配置凭证，请到「字幕源」页面填写后再测试"
+        return provider.check_connection()
+
+    from subliminal import ProviderPool as _Pool
+
+    from .core.subliminal_adapter import SUBLIMINAL_PLUGINS, to_plugin_name
+
+    plugin_name = to_plugin_name(key)
+    if plugin_name not in SUBLIMINAL_PLUGINS:
+        return False, f"{key} 不是可用的 Subliminal 原生插件"
+    try:
+        pool = _Pool(providers=[plugin_name])
+        pool.terminate()
+    except Exception as exc:  # noqa: BLE001 - 探测失败要返回说明，不应拖垮自检
+        return False, f"原生插件 {plugin_name} 加载失败: {exc}"
+    cred = _NATIVE_NEEDS_CRED.get(key)
+    note = ""
+    if cred:
+        try:
+            configured = bool(store.get_secret(cred))
+        except Exception:  # noqa: BLE001
+            configured = False
+        note = "（已配置凭证）" if configured else "（未配置凭证，下载时可能受限）"
+    return True, f"原生插件 {plugin_name} 加载正常，网络探测由 Subliminal 管理{note}"
+
+
+def check_providers(report: DoctorReport) -> None:
+    """逐个检查启用的字幕源；判定与字幕源页「测试」按钮完全一致。"""
     store = get_config_store()
     enabled = store.get("providers.enabled") or []
     if not enabled:
-        report.checks.append(CheckResult("providers", WARN, "尚未启用任何字幕源", "到设置页启用"))
+        report.checks.append(CheckResult("providers", WARN, "尚未启用任何字幕源", "到字幕源页启用"))
         return
 
-    # provider 名 → (探测端点, 凭证配置 key)；显式映射避免字符串拼接与真实配置 key 错配。
-    probes = {
-        "opensubtitlescom": ("https://api.opensubtitles.com/api/v1", "credentials.opensubtitles_api_key"),
-        "subdl": ("https://api.subdl.com/api/v1", "credentials.subdl_api_key"),
-        "assrt": ("https://api.assrt.net/v1", "credentials.assrt_token"),
-        "zimuku": (None, "credentials.zimuku_cookies"),  # 无官方 API，跳过连通性探测
-    }
-    # 兼容历史库里存的旧别名
-    alias = {"opensubtitles_com": "opensubtitlescom"}
-    for name in enabled:
-        probe = probes.get(alias.get(name, name))
-        if probe is None:
-            report.checks.append(CheckResult(f"provider.{name}", WARN, "未识别的 Provider"))
+    seen: set[str] = set()
+    for raw in enabled:
+        name = normalize_provider_name(raw)
+        if name in seen:
             continue
-        url, cred_key = probe
-        if url is None:
-            report.checks.append(CheckResult(f"provider.{name}", WARN, "无标准探测端点，跳过"))
-            continue
-        headers = {"User-Agent": "subangler-doctor/0.1"}
-        if cred_key:
-            try:
-                key = store.get_secret(cred_key)  # get() 对敏感项返回掩码，必须用 get_secret 取明文
-            except Exception:  # noqa: BLE001 - 配置异常不应拖垮整个自检
-                key = ""
-            if not key:
-                report.checks.append(CheckResult(f"provider.{name}", WARN, "未配置凭证", "到设置页填写"))
-                continue
-            headers["Api-Key"] = str(key)
-        try:
-            resp = httpx.get(url, headers=headers, timeout=10)
-            if resp.status_code in (200, 401, 403, 429):
-                detail = f"HTTP {resp.status_code}"
-                status = OK if resp.status_code == 200 else WARN
-                if resp.status_code == 401:
-                    detail += "（凭证无效）"
-                elif resp.status_code == 429:
-                    detail += "（限流，稍后重试）"
-                report.checks.append(CheckResult(f"provider.{name}", status, detail))
-            else:
-                report.checks.append(CheckResult(f"provider.{name}", WARN, f"HTTP {resp.status_code}"))
-        except Exception as exc:  # noqa: BLE001
-            report.checks.append(CheckResult(f"provider.{name}", FAIL, f"网络失败: {exc}", "检查 NAS 出网/DNS"))
+        seen.add(name)
+        ok, message = probe_provider(name, store=store)
+        report.checks.append(
+            CheckResult(
+                f"provider.{name}",
+                OK if ok else WARN,
+                message,
+                "" if ok else "到「字幕源」页面点「测试」查看详细错误",
+            )
+        )
 
 
 def run_doctor(probe_providers: bool = True) -> DoctorReport:

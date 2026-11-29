@@ -14,6 +14,7 @@ from pydantic import BaseModel
 
 from ...auth import require_user
 from ...config import get_config_store, rate_limit_for
+from ...doctor import probe_provider
 from ...core.quota import QuotaManager
 from ...providers.custom.factory import (
     CUSTOM_PROVIDER_NAMES,
@@ -25,13 +26,6 @@ from ...core.subliminal_adapter import SUBLIMINAL_PLUGINS, to_plugin_name
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/providers", tags=["providers"], dependencies=[Depends(require_user)])
-
-# 需要凭证的原生源 -> 对应配置 key（用于测试时提示）
-_NATIVE_NEEDS_CRED = {
-    "opensubtitles_com": "credentials.opensubtitles_api_key",
-    "opensubtitlescom": "credentials.opensubtitles_api_key",
-    "opensubtitlescom_vip": "credentials.opensubtitles_api_key",
-}
 
 # provider -> 凭证字段列表：供字幕源页直接管理凭证（显示/编辑/保存）。
 # test_provider 为 /api/config/test-connection 支持的 provider 名；None 表示不支持单独探测。
@@ -171,52 +165,15 @@ def update_provider(name: str, payload: ProviderUpdate) -> dict:
 
 @router.post("/{name}/test")
 def test_provider(name: str) -> dict:
-    """对单个源做连接测试（凭证 + 网络）。
-
-    - 自建源：走各自 check_connection()（凭证 + 远端探测）。
-    - 原生源：验证 Subliminal 插件可加载；无需本项目凭证。
-    """
+    """对单个源做连接测试；探测逻辑与系统自检共用 probe_provider()。"""
     store = get_config_store()
     quota = _quota()
-
-    if name in CUSTOM_PROVIDER_NAMES:
-        provider = build_custom_provider(name, store, quota)
-        if not provider:
-            # 区分「凭证未配置」与「构建失败」，给出可操作提示。
-            ok, message = False, f"{name} 未配置凭证，请到「设置 → 凭证」填写后再测试"
-            quota.record_failure(name, message)
-            return {"ok": ok, "message": message}
-        ok, message = provider.check_connection()
-        if ok:
-            quota.record_success(name)
-        else:
-            quota.record_failure(name, message)
-        return {"ok": ok, "message": message}
-
-    # 原生源：用 ProviderPool 试探性实例化，判断插件是否可加载（不做真实下载）。
-    from subliminal import ProviderPool as _Pool
-
-    plugin_name = to_plugin_name(name)
-    if plugin_name not in SUBLIMINAL_PLUGINS:
-        return {"ok": False, "message": f"{name} 不是可用的 Subliminal 原生插件"}
-    try:
-        pool = _Pool(providers=[plugin_name])
-        pool.terminate()
-    except Exception as exc:  # noqa: BLE001
-        message = f"原生插件 {plugin_name} 加载失败: {exc}"
+    ok, message = probe_provider(name, store=store, quota=quota)
+    if ok:
+        quota.record_success(name)
+    else:
         quota.record_failure(name, message)
-        return {"ok": False, "message": message}
-    # 部分原生源需要凭证（如 opensubtitlescom）；有则提示，无则仅报告插件可用。
-    cred = _NATIVE_NEEDS_CRED.get(name)
-    note = ""
-    if cred:
-        try:
-            configured = bool(store.get_secret(cred))
-        except Exception:  # noqa: BLE001
-            configured = False
-        note = "（已配置凭证）" if configured else f"（未配置凭证，下载时可能受限）"
-    quota.record_success(name)
-    return {"ok": True, "message": f"原生插件 {plugin_name} 加载正常，网络探测由 Subliminal 管理{note}"}
+    return {"ok": ok, "message": message}
 
 
 @router.get("/{name}/quota")
