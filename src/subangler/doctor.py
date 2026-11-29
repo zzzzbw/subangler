@@ -111,7 +111,7 @@ def check_db_writable(report: DoctorReport) -> None:
     elif db.parent.exists() and os.access(db.parent, os.W_OK):
         report.checks.append(CheckResult("database", OK, f"目录可写: {db.parent}"))
     else:
-        report.checks.append(CheckResult("database", FAIL, f"不可写: {db}", "检查挂载与 PUID/PGID"))
+        report.checks.append(CheckResult("database", FAIL, f"不可写: {db}", "检查挂载与目录权限（容器以 UID/GID 1000 运行）"))
 
 
 def check_media_paths(report: DoctorReport) -> None:
