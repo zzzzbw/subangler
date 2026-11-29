@@ -25,19 +25,8 @@ export default function Jobs({ push }: { push: ToastPush }) {
 
   const load = useCallback(async () => {
     try {
-      // 优先用列表端点；不可用时回退到并行回溯，兼容旧后端。
-      try {
-        const r = await api.get<{ items: Job[] }>('/api/jobs?limit=30')
-        setJobs(r.items); setError(''); return
-      } catch { /* 回退 */ }
-      const results = await Promise.allSettled(
-        Array.from({ length: 120 }, (_, i) => api.get<Job>(`/api/jobs/${i + 1}`)),
-      )
-      const found = results
-        .filter((r): r is PromiseFulfilledResult<Job> => r.status === 'fulfilled')
-        .map((r) => r.value)
-        .slice(-30)
-      setJobs(found.reverse()); setError('')
+      const r = await api.get<{ items: Job[] }>('/api/jobs?limit=30')
+      setJobs(r.items); setError('')
     } catch (e) { setError((e as Error).message) }
   }, [])
   useEffect(() => { load() }, [load])
