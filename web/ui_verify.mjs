@@ -151,16 +151,28 @@ try {
   const nCount = await numInputs.count()
   if (nCount > 0) {
     const num = numInputs.first()
-    const orig = await num.inputValue()
-    await num.fill(String(Number(orig) + 1))
-    await page.waitForTimeout(200)
     const saveBtn = page.locator('button:has-text("保存")').last()
-    const saveText = await saveBtn.innerText()
-    check('修改配置后保存按钮变为「保存 N 项更改」', /保存\s*\d+\s*项更改/.test(saveText), saveText)
-    await saveBtn.click()
-    await page.waitForTimeout(900)
-    const afterText = await saveBtn.innerText()
-    check('保存后按钮恢复为「已保存」', afterText.includes('已保存'), afterText)
+    const orig = await num.inputValue()
+    try {
+      await num.fill(String(Number(orig) + 1))
+      await page.waitForTimeout(200)
+      const saveText = await saveBtn.innerText()
+      check('修改配置后保存按钮变为「保存 N 项更改」', /保存\s*\d+\s*项更改/.test(saveText), saveText)
+      await saveBtn.click()
+      await page.waitForTimeout(900)
+      const afterText = await saveBtn.innerText()
+      check('保存后按钮恢复为「已保存」', afterText.includes('已保存'), afterText)
+    } finally {
+      // 验证保存链路后恢复原值，避免本机脚本污染用户配置
+      await num.fill(orig)
+      await page.waitForTimeout(200)
+      await saveBtn.click()
+      await page.waitForTimeout(900)
+      const restoredText = await saveBtn.innerText()
+      check('恢复原值后按钮仍为「已保存」', restoredText.includes('已保存'), restoredText)
+      const restoredValue = await num.inputValue()
+      check('配置项已恢复原值', restoredValue === orig, `${orig} -> ${restoredValue}`)
+    }
   } else {
     check('设置页存在 int 型配置项可供修改', false, '未找到 number input')
   }
