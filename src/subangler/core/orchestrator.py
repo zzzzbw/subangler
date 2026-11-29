@@ -7,7 +7,7 @@
 M2 增强：
  - 统一候选结构 Candidate，原生 Subliminal Provider 与自建 Provider（ASSRT/SubDL/Zimuku）
    走同一套评分/阈值/下载分派。
- - 按语言路由 Provider；系统固定为单中文，仅处理中文字幕轮次。
+ - 统一按 enabled + priority 路由 Provider；系统固定为单中文，仅处理中文字幕轮次。
  - 阈值不达标的候选带出到 candidate_records，供上层入库做人工挑选。
  - 构造签名保持向后兼容：custom_providers 默认空，M1 行为不变。
 """
@@ -71,8 +71,6 @@ class OrchestratorConfig:
     single_file: bool = False
     rate_limits: dict[str, int] = field(default_factory=dict)
     provider_endpoints: dict[str, str] = field(default_factory=dict)
-    # M2: 按语言路由的 Provider 顺序；为空则沿用 providers（向后兼容）
-    language_provider_order: dict[str, list[str]] = field(default_factory=dict)
 
 
 @dataclass
@@ -176,9 +174,19 @@ class DownloadOrchestrator:
         return outcomes
 
     # ---------- Provider 路由 ----------
-    def _providers_for(self, lang_code: str) -> list[str]:
-        order = self.config.language_provider_order.get(lang_code)
-        return list(order) if order else list(self.config.providers)
+    def _provider_rank(self) -> dict[str, int]:
+        """字幕源页面拖拽顺序（providers.priority）的归一化排名。"""
+        return {to_plugin_name(name).lower(): i for i, name in enumerate(self.config.provider_order)}
+
+    def _providers_for(self) -> list[str]:
+        """统一用 enabled + priority：只取启用的源，并按页面拖拽顺序排列。
+
+        旧版 providers.language_order 已废弃，不再参与路由，避免禁用源被旧顺序重新带回。
+        未在 priority 中登记的启用源追加到末尾，保持 enabled 原有相对顺序。
+        """
+        rank = self._provider_rank()
+        enabled = list(dict.fromkeys(self.config.providers))
+        return sorted(enabled, key=lambda name: rank.get(to_plugin_name(name).lower(), len(rank)))
 
     def _native_available(self, configured: list[str]) -> list[str]:
         available: list[str] = []
@@ -225,7 +233,7 @@ class DownloadOrchestrator:
             self._log("skip_existing", video=video.name, lang=lang_code, existing=sorted(existing))
             return DownloadOutcome(path, lang_code, "skipped_existing", reason="已有外挂字幕，按设置跳过")
 
-        configured = self._providers_for(lang_code)
+        configured = self._providers_for()
         native_available = self._native_available(configured)
         custom_available = self._custom_available(configured, lang_code)
         if not native_available and not custom_available:
@@ -315,7 +323,7 @@ class DownloadOrchestrator:
         #   同一源内仍取最高分。阈值要求对所有模式一致生效。
         best_item = searched[0]
         if self.config.selection_mode == "order":
-            rank = {to_plugin_name(name).lower(): i for i, name in enumerate(self.config.provider_order)}
+            rank = self._provider_rank()
             qualified = [x for x in searched if x.score >= self.config.min_score]
             if qualified and rank:
                 best_item = min(

@@ -40,6 +40,27 @@ def quota(tmp_path):
     return QuotaManager(db_path=str(tmp_path / "q.db"), failure_threshold=3)
 
 
+def test_providers_for_uses_enabled_and_priority(quota):
+    """统一路由：只取 enabled 的源，并按 priority 排序；未登记源追加末尾。"""
+    cfg = OrchestratorConfig(
+        providers=["opensubtitlescom", "subdl", "assrt"],
+        provider_order=["assrt", "opensubtitlescom"],
+    )
+    orch = DownloadOrchestrator(cfg, MagicMock(), quota)
+    assert orch._providers_for() == ["assrt", "opensubtitlescom", "subdl"]
+
+
+def test_providers_for_ignores_old_language_order(quota):
+    """旧 language_order 中的禁用源不会被重新带回（任务 25 场景）。"""
+    cfg = OrchestratorConfig(
+        providers=["assrt"],
+        provider_order=["assrt", "zimuku", "opensubtitles"],
+    )
+    orch = DownloadOrchestrator(cfg, MagicMock(), quota)
+    assert orch._providers_for() == ["assrt"]
+    assert not hasattr(cfg, "language_provider_order")
+
+
 def test_to_language():
     assert to_language("zh").alpha2 == "zh"
     assert to_language("en").alpha2 == "en"

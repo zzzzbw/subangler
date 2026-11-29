@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 
 import pytest
 
@@ -34,7 +35,10 @@ def test_fernet_key_created_and_reused(tmp_path):
 
 def test_default_values(store):
     # 系统固定为单中文，不再有多语言/仅用中文/双语合并等配置项。
-    for retired in ("general.languages", "general.chinese_only", "output.merge_bilingual"):
+    for retired in (
+        "general.languages", "general.chinese_only", "output.merge_bilingual",
+        "providers.language_order",
+    ):
         with pytest.raises(ConfigError):
             store.get(retired)
     assert store.get("providers.min_score") == 60
@@ -56,6 +60,24 @@ def test_rate_limit_old_empty_dict_migrates_to_default(tmp_path):
     s2.set("providers.rate_limit", {"assrt": 0}, operator="test")
     s3 = ConfigStore(db_path=db, secret_path=secret)
     assert s3.get("providers.rate_limit") == {"assrt": 0}
+
+
+def test_language_order_row_removed_on_upgrade(tmp_path):
+    """旧库中的 providers.language_order 会在启动时清除，不再影响字幕源路由。"""
+    db = tmp_path / "legacy.db"
+    secret = tmp_path / "secret.key"
+    ConfigStore(db_path=db, secret_path=secret)  # 建表
+    with sqlite3.connect(db) as conn:
+        conn.execute(
+            "INSERT INTO app_config (key, value_json, value_type, sensitive) VALUES (?, ?, ?, ?)",
+            ("providers.language_order", '{"zh":["assrt","zimuku","opensubtitles"]}', "json", 0),
+        )
+    ConfigStore(db_path=db, secret_path=secret)  # 升级时清理
+    with sqlite3.connect(db) as conn:
+        count = conn.execute(
+            "SELECT COUNT(*) FROM app_config WHERE key = 'providers.language_order'"
+        ).fetchone()[0]
+    assert count == 0
 
 
 def test_rate_limit_default_table_covers_all_providers():

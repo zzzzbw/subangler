@@ -243,6 +243,7 @@ def test_orchestrator_is_always_single_chinese(ctx):
     orch = ctx.orchestrator()
     assert orch.config.languages == ["zh"]
     assert orch.config.single_file is False
+    assert not hasattr(orch.config, "language_provider_order")
     with pytest.raises(Exception):
         ctx.config_store.get("general.chinese_only")
 

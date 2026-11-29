@@ -159,7 +159,6 @@ DEFAULTS: dict[str, ConfigEntry] = {
     "providers.enabled": ConfigEntry("providers.enabled", "json", False, ["opensubtitlescom", "subdl", "assrt"], "启用的字幕源"),
     "providers.priority": ConfigEntry("providers.priority", "json", False, [], "Provider 优先级（字幕源页面拖拽顺序）"),
     "providers.selection_mode": ConfigEntry("providers.selection_mode", "str", False, "score", "选片策略：score=评分优先（取最高分），order=排序优先（按字幕源顺序取首个达标候选）"),
-    "providers.language_order": ConfigEntry("providers.language_order", "json", False, {"zh": ["assrt", "zimuku", "opensubtitles"]}, "中文字幕源顺序（单中文）"),
     "providers.min_score": ConfigEntry("providers.min_score", "int", False, 60, "最低接受评分"),
     "providers.timeout_seconds": ConfigEntry("providers.timeout_seconds", "int", False, 20, "请求超时"),
     "providers.rate_limit": ConfigEntry("providers.rate_limit", "json", False, dict(DEFAULT_RATE_LIMITS), "各源限速默认表（ASSRT 20/分钟，未登记源 0 不限速）"),
@@ -245,8 +244,13 @@ class ConfigStore:
             raise ConfigError("凭证解密失败，密钥可能已更换") from exc
 
     # ---------- 引导 ----------
-    # 单中文收敛后废弃的旧配置项：升级时从库中清除，避免旧值继续影响逻辑。
-    _RETIRED_KEYS = ("general.languages", "general.chinese_only", "output.merge_bilingual")
+    # 已废弃配置项：升级时从库中清除，避免旧值继续影响逻辑。
+    _RETIRED_KEYS = (
+        "general.languages",
+        "general.chinese_only",
+        "output.merge_bilingual",
+        "providers.language_order",  # 旧语言路由已被 enabled + priority 取代
+    )
 
     def _bootstrap_defaults(self) -> None:
         with self._Session() as session:

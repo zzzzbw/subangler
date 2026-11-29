@@ -297,7 +297,7 @@ function ConfigField({ item, value, revealed, revealedValue, onReveal, onChange,
 const AUDIT_KEY_LABELS: Record<string, string> = {
   'providers.enabled': '启用的字幕源',
   'providers.priority': '字幕源优先级',
-  'providers.language_order': '中文字幕源顺序',
+  'providers.language_order': '旧版中文字幕源顺序（已废弃）',
   'general.log_level': '日志级别',
   'security.admin_username': '管理员用户名',
   'security.admin_password': '管理员密码',
