@@ -54,7 +54,6 @@ def main() -> int:
         "ADMIN_USERNAME": "admin",
         "ADMIN_PASSWORD": "m3-verify-pass",
         "SUBANGLER_DB_PATH": str(Path(tmp) / "m3.db"),
-        "SUBANGLER_SECRET_PATH": str(Path(tmp) / "secret.key"),
         "SUBANGLER_PORT": str(PORT),
         "SUBANGLER_HOST": "127.0.0.1",
     }

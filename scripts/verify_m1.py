@@ -17,7 +17,8 @@ import httpx
 
 BASE = "http://127.0.0.1:8793"
 ROOT = Path(__file__).resolve().parent.parent  # 项目根（脚本位于 scripts/）
-MEDIA = str(Path("Y:/tv/欧美剧/狂怒追缉 (2026)/Season 1"))
+# 媒体目录由环境变量提供；未设置时跳过真实媒体验收，不写死个人路径。
+MEDIA = os.environ.get("VERIFY_MEDIA_DIR", "").strip()
 DB = str(ROOT / "config/m1_acceptance.db")
 
 
@@ -27,13 +28,17 @@ def wait_job(client: httpx.Client, job_id: int, timeout: int = 180) -> dict:
         r = client.get(f"/api/jobs/{job_id}")
         if r.status_code == 200:
             data = r.json()
-            if data["state"] in ("SUCCESS", "PARTIAL", "FAILED", "SKIPPED"):
+            if data["state"] in ("SUCCESS", "PARTIAL", "FAILED"):
                 return data
         time.sleep(2)
     return {"state": "TIMEOUT"}
 
 
 def main() -> int:
+    if not MEDIA or not Path(MEDIA).exists():
+        print("[SKIP] 未设置 VERIFY_MEDIA_DIR 或目录不存在，跳过真实媒体验收。")
+        print("       用法：set VERIFY_MEDIA_DIR=你的媒体目录 && .venv/Scripts/python scripts/verify_m1.py")
+        return 0
     env = os.environ.copy()
     env.update({
         "ADMIN_USERNAME": "admin",
@@ -71,19 +76,11 @@ def main() -> int:
         assert r.status_code == 200, f"login failed: {r.text}"
         print("[OK] login")
 
-        # 配置 Provider：加入匿名可用的旧 opensubtitles
-        r = c.get("/api/config")
-        items = {i["key"]: i for i in r.json()["items"]}
-        enabled = items["providers.enabled"]["value"]
-        if "opensubtitles" not in enabled:
-            enabled.append("opensubtitles")
-        r = c.patch("/api/config", json={"values": {
-            "providers.enabled": enabled,
-            "providers.min_score": 30,
-            "general.languages": ["zh", "en"],
-        }})
+        # 系统固定单中文；评分阈值放宽以便验收。字幕源启停由 /api/providers 管理，
+        # 这里沿用各源默认启用状态，不再写入已废弃的 general.languages。
+        r = c.patch("/api/config", json={"values": {"providers.min_score": 30}})
         assert r.status_code == 200, r.text
-        print("[OK] providers configured:", enabled)
+        print("[OK] min_score configured: 30")
 
         # 创建媒体库
         r = c.post("/api/libraries", json={"root_path": MEDIA, "name": "Furious S1"})
@@ -99,20 +96,20 @@ def main() -> int:
         r = c.post(f"/api/libraries/{lib_id}/scan")
         job = wait_job(c, r.json()["job_id"])
         print("[OK] scan job:", job["state"])
-        videos = c.get(f"/api/videos?library_id={lib_id}&limit=100").json()["items"]
+        videos = c.get(f"/api/videos?library_id={lib_id}&page_size=100").json()["items"]
         print(f"[OK] scanned {len(videos)} videos")
         assert len(videos) >= 8, "应至少识别 8 集"
 
         # 下载 E01（用第一集）
         e01 = next((v for v in videos if "E01" in v["path"].upper() or "第1集" in v["path"]), videos[0])
         print("[INFO] target:", e01["path"])
-        r = c.post("/api/jobs/download", json={"video_ids": [e01["id"]], "languages": ["zh", "en"]})
+        r = c.post("/api/jobs/download", json={"video_ids": [e01["id"]], "languages": ["zh"]})
         dl = wait_job(c, r.json()["job_id"], timeout=300)
         print("[OK] download job:", dl["state"])
 
         decisions = c.get(f"/api/jobs/{r.json()['job_id']}/decisions").json()["items"]
         for d in decisions:
-            if d["step"] in ("scored", "downloaded", "below_threshold", "no_candidate", "skip_existing"):
+            if d["step"] in ("scored", "downloaded", "below_threshold", "skip_existing"):
                 print("   ", d["step"], "score=", d["score"], "reason=", (d["reason"] or "")[:60])
 
         subs = [f.name for f in Path(MEDIA).iterdir() if f.suffix.lower() in (".srt", ".ass")]
