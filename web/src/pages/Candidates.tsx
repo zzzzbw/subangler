@@ -2,9 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { api } from '../api'
 import type { Candidate } from '../types'
-import { Badge, Card, Empty, ErrorBox, Spinner, baseName, langLabel, useToasts } from '../components/ui'
+import { Badge, Card, Empty, ErrorBox, Spinner, baseName, langLabel, type ToastPush } from '../components/ui'
 
-type ToastPush = ReturnType<typeof useToasts>['push']
 type VideoOption = { id: number; title: string | null; path: string; episode: number | null }
 
 const PAGE_SIZES = [10, 20, 50, 100]

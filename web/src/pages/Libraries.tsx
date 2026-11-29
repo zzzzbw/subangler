@@ -2,10 +2,9 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api } from '../api'
 import type { Library } from '../types'
-import { Badge, Card, Empty, ErrorBox, Spinner, useToasts } from '../components/ui'
+import { Badge, Card, Empty, ErrorBox, Spinner, type ToastPush } from '../components/ui'
 import FolderPicker from '../components/FolderPicker'
 
-type ToastPush = ReturnType<typeof useToasts>['push']
 type FormState = {
   root_path: string
   name: string

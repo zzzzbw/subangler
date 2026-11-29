@@ -1,9 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { api } from '../api'
 import type { ConfigItem, ConfigAuditItem, HealthReport } from '../types'
-import { Badge, Card, Dot, Empty, ErrorBox, Spinner, useToasts } from '../components/ui'
-
-type ToastPush = ReturnType<typeof useToasts>['push']
+import { Badge, Card, Dot, Empty, ErrorBox, Spinner, type ToastPush } from '../components/ui'
 
 type Group = { key: string; label: string; icon: string; match: (k: string) => boolean }
 const GROUPS: Group[] = [

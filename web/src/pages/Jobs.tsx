@@ -2,9 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { api } from '../api'
 import type { Job, Decision } from '../types'
-import { Badge, Card, Empty, ErrorBox, Spinner, baseName, humanizeReason, langLabel, stateTone, timeAgo, useToasts } from '../components/ui'
+import { Badge, Card, Empty, ErrorBox, Spinner, baseName, humanizeReason, langLabel, stateTone, timeAgo, type ToastPush } from '../components/ui'
 
-type ToastPush = ReturnType<typeof useToasts>['push']
 const MAX_DECISIONS = 200
 
 export default function Jobs({ push }: { push: ToastPush }) {

@@ -2,9 +2,8 @@ import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api } from '../api'
 import type { Video, ProviderItem, HealthReport } from '../types'
-import { Badge, Card, Dot, Empty, ErrorBox, Spinner, baseName, humanizeReason, usePolling, useToasts } from '../components/ui'
+import { Badge, Card, Dot, Empty, ErrorBox, Spinner, baseName, humanizeReason, usePolling, type ToastPush } from '../components/ui'
 
-type ToastPush = ReturnType<typeof useToasts>['push']
 type VideoStats = {
   total: number; has_subtitle: number; needs_attention: number; embedded: number;
   scanned: number; missing_zh: number; coverage: number

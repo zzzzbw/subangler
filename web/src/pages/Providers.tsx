@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api } from '../api'
 import type { ProviderItem } from '../types'
-import { Badge, Card, Dot, Empty, ErrorBox, Spinner, useToasts } from '../components/ui'
+import { Badge, Card, Dot, Empty, ErrorBox, Spinner, type ToastPush } from '../components/ui'
 
-type ToastPush = ReturnType<typeof useToasts>['push']
 type CredField = ProviderItem['credential_fields'][number]
 
 // ASSRT 等源的远端配额接口只返回当前剩余值；以远端为准确认展示该数字。

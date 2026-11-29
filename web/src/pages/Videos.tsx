@@ -2,9 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSearchParams, useNavigate } from 'react-router-dom'
 import { api } from '../api'
 import type { Video, Library } from '../types'
-import { Badge, Card, Empty, ErrorBox, Spinner, baseName, hasLanguage, langLabel, langMatches, useToasts } from '../components/ui'
-
-type ToastPush = ReturnType<typeof useToasts>['push']
+import { Badge, Card, Empty, ErrorBox, Spinner, baseName, hasLanguage, langLabel, langMatches, type ToastPush } from '../components/ui'
 
 type StatusFilter = 'all' | 'missing_any' | 'missing_zh' | 'has_subtitle' | 'embedded' | 'external' | 'needs_attention'
 const PAGE_SIZES = [20, 50, 100, 200]

@@ -54,6 +54,9 @@ export function ErrorBox({ message, onRetry }: { message: string; onRetry?: () =
 
 export interface ToastMsg { id: number; text: string; tone: 'ok' | 'error' }
 
+/** 页面统一使用的 Toast 推送函数类型（避免每个页面各声明一遍）。 */
+export type ToastPush = ReturnType<typeof useToasts>['push']
+
 export function useToasts() {
   const [toasts, setToasts] = useState<ToastMsg[]>([])
   const push = (text: string, tone: 'ok' | 'error' = 'ok') => {
