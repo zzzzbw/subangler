@@ -1,0 +1,48 @@
+# 变更记录
+
+本文件按 `docs/修复任务书-2026-11-29.md` 的任务编号记录本轮巡检修复。
+任务分组：P0 安全与冒烟（T01–T03）、P1 配置与硬编码（T04–T09）、P1 缺陷修复（T10–T15）、
+P2 去重与清理（T16–T23）、P3 文档同步。
+
+## P0 · 安全与冒烟
+
+- **T01** 界面验证脚本 `web/ui_verify.mjs` 改为从 `UI_VERIFY_PASSWORD` / `UI_VERIFY_USERNAME` 读取凭证，不再硬编码密码；`web/package.json` 声明 `playwright-core` 依赖。
+- **T02** 健康检查鉴权改为精确放行 `/api/health`，带 `?probe_providers=` 探测参数时强制鉴权，修复前缀放行漏洞。
+- **T03** 冒烟脚本 `verify_m0.sh` 的环境变量名修正（经检查无需额外改动）。
+
+## P1 · 配置与硬编码
+
+- **T04** 清理无效配置键（`general.download_concurrency`、`general.search_mode`、`security.allow_registration`、`notify.webhook_url`、`output.naming`）并加入 `_RETIRED_KEYS` 自动清理；`general.log_level` 与 `providers.timeout_seconds` 真正被消费。
+- **T05** 移除未生效的 `PUID` / `PGID` 配置，镜像固定 UID/GID 1000；同步修正 doctor 数据库不可写时的提示文案。
+- **T06** 评分阈值统一从 `providers.min_score` 读取，显式设置的 `0` 不再被当成未设置；任务中心 5 处硬编码 `60` 改为从配置读取。
+- **T07** 端口与版本号改为配置驱动，HEALTHCHECK 读取 `SUBANGLER_PORT`，清理过期注释。
+- **T08** 删除任务列表加载失败时回退请求 `/api/jobs/1..120` 的死分支。
+- **T09** 新增 `GET /api/videos/stats`（全库统计）与 `GET /api/videos/options`（剧集下拉），前端不再拉全量视频；移除旧 `limit` 参数。
+
+## P1 · 缺陷修复
+
+- **T10** 上传与安装字幕保留真实扩展名（`.srt/.ass/.ssa/.vtt/.sub/.smi`），统一 `SUBTITLE_EXTENSIONS` 白名单。
+- **T11** 下载记账统一由编排层在落盘成功后处理，自建源不再内部重复记账。
+- **T12** API 请求复用进程级单例 `TaskContext`（`app.state.ctx`），避免每请求新建 SQLite 引擎。
+- **T13** 任务终态写入 `finished_at`。
+- **T14** 统一"测试字幕源"入口到 `doctor.probe_provider()`，手动测试不再累计熔断计数；删除重复的健康端点 `/api/jobs/providers/health`。
+- **T15** 修正登录返回真实用户 ID、启动时清理过期会话、`zimuku` 异常分支、依赖声明（`beautifulsoup4`，移除未用的 `alembic` / `pydantic-settings`）。
+
+## P2 · 去重与清理
+
+- **T16** 新增 `core/db.py` 统一 SQLite 引擎与 PRAGMA、统一 UTC 时间函数；Provider 客户端样板提成 `ScoredClientMixin`，合并视频查询/多集取首集工具。
+- **T17** 前端去重 10 项（各单独提交）：`baseName`、`ToastPush`、合并 `langLabel`、`useUrlQuery`、`Pager`、`PageHead`、`useRevealSecret` + `api.testCredential`、删除前端 `credentialTestMap`、`CheckList` + `LibraryFormFields`、导出 `isAbnormal`。
+- **T18** 通用设置页隐藏 `providers.enabled`、`providers.priority`、`security.admin_password` 三个双入口键（后端列表过滤），导入/导出仍完整。
+- **T19** 清理死代码与幻影状态：删除无引用函数/字段/分支；视频状态收敛为真实四状态；前端词表、CSS 死类、SKIPPED/BROKEN 幻影分支清理。
+- **T19a** 后端确认无引用死代码删除（`native_plugins`、`get_current_user_optional`、`Candidate.from_row`、`async_*`、无消费字段、`provider_endpoints`）。
+- **T20** 删除与合并无效测试：删除重复定义测试块与 3 个重复用例；令牌测试重写为真正走编排层；掩码/默认配额断言改进。
+- **T21** 测试辅助代码去重：新增 `tests/conftest.py` 复用 `client`/`isolated_env`；`_make_one_video` 参数化上移；`test_m2_integration.py` 重命名为 `test_integration.py`。
+- **T22** 补 `scheduler.py` 测试（cron 解析 + 到点触发，注入时钟）；`scan_library` payload 拼接统一为 `json.dumps`。
+- **T23** 修复验收脚本：`verify_m1.py` 媒体目录改读 `VERIFY_MEDIA_DIR`（未设置跳过）、删除废弃键与过时参数；`verify_m3.py` 删除无效环境变量。
+
+## P3 · 文档同步
+
+- 设计方案：配置表按实际消费更新、`/api/videos/stats` 与 `/options` 入表、删除无效端点与幻影状态描述、step 词表对齐。
+- README：更新测试数、`verify_m1.py` 用法、界面验证脚本说明。
+- NAS 部署指南 / 快速启动清单：设置页分组数（无通知分组）、双入口键说明与本机验证脚本说明对齐。
+- 本文件新增。

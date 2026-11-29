@@ -82,15 +82,15 @@ docker compose -f docker-compose.nas.yml up -d
 ## 测试与验证
 
 ```bash
-python -m pytest -q                 # 149 个测试，全部离线
+python -m pytest -q                 # 177 个测试，全部离线
 bash scripts/verify_m0.sh           # 编译 + 单测 + doctor + 冒烟
 python scripts/verify_m2.py         # 看板 / 候选 / 人工安装 / 启停（TestClient）
 python scripts/verify_m3.py         # SPA 路由 / 静态资源 / 鉴权门禁（子进程）
-python scripts/verify_m1.py         # 真实下载验收——依赖已废弃的 general.languages 键，运行前需修复
+set VERIFY_MEDIA_DIR=你的媒体目录 && python scripts/verify_m1.py   # 真实下载验收；未设置时自动跳过
 ```
 
 - Provider 测试全部使用 `httpx.MockTransport` + `tests/fixtures/` 快照，无需真实网络或凭证。
-- `web/ui_verify.mjs` 为 playwright 界面回归脚本，依赖未在 package.json 声明、fixtures 未入库，仅本机可用。
+- `web/ui_verify.mjs` 为 playwright-core 驱动的本机界面验证脚本（非 CI 一部分）；密码从 `UI_VERIFY_PASSWORD` 环境变量读取，不写入脚本。
 
 ## 文档
 
