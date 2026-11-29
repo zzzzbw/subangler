@@ -7,8 +7,7 @@ search(video, language) -> list[Candidate]、download(candidate) -> DownloadedSu
 - 统一候选结构保留 score_breakdown，供 UI 解释「为什么选它」。
 - 下载地址有时效性（ASSRT 明确要求不要保存），因此 Candidate 只持久化 external_id，
   下载时由 Provider 重新解析新鲜链接。
-- 同步实现为主（Subliminal 内核、httpx、Worker 线程池均为同步）；
-  同时提供 async_search/async_download 默认包装，满足 async-first 接口约定，便于未来切换异步客户端。
+- 同步实现为主（Subliminal 内核、httpx、Worker 线程池均为同步）。
 """
 
 from __future__ import annotations
@@ -66,7 +65,6 @@ class DownloadedSubtitle:
 
     content: bytes
     ext: str = ".srt"
-    encoding: str | None = None
 
     @classmethod
     def from_bytes(cls, data: bytes, filename: str = "") -> "DownloadedSubtitle":
@@ -88,10 +86,8 @@ class Candidate:
     hearing_impaired: bool | None = None
     score: int = 0
     score_breakdown: dict[str, int] = field(default_factory=dict)
-    size: int | None = None
     subtype: str = ""
     lang_desc: str = ""
-    vote_score: int | None = None
     extra: dict[str, Any] = field(default_factory=dict)
 
     def to_row(self, video_id: int) -> dict[str, Any]:
@@ -111,39 +107,12 @@ class Candidate:
             "lang_desc": self.lang_desc,
         }
 
-    @classmethod
-    def from_row(cls, row: Any) -> "Candidate":
-        return cls(
-            provider=row.provider,
-            external_id=row.external_id,
-            language=row.language,
-            release_name=row.release_name or "",
-            fps=float(row.fps) if row.fps else None,
-            hearing_impaired=bool(row.hearing_impaired) if row.hearing_impaired is not None else None,
-            score=row.score or 0,
-            score_breakdown=_json_loads(row.score_breakdown_json),
-            extra=_json_loads(row.extra_json),
-            subtype=row.subtype or "",
-            lang_desc=row.lang_desc or "",
-        )
 
 
 def _json_dumps(value: Any) -> str:
     import json
 
     return json.dumps(value, ensure_ascii=False, sort_keys=True)
-
-
-def _json_loads(raw: str | None) -> dict[str, Any]:
-    import json
-
-    if not raw:
-        return {}
-    try:
-        data = json.loads(raw)
-        return data if isinstance(data, dict) else {}
-    except (ValueError, TypeError):
-        return {}
 
 
 class ScoredClientMixin:
@@ -185,16 +154,6 @@ class ProviderAdapter(ABC):
     def quota_status(self) -> dict[str, Any]:
         """返回远端配额信息（若支持）。"""
         return {}
-
-    async def async_search(self, video: dict[str, Any], language: str) -> list[Candidate]:
-        import asyncio
-
-        return await asyncio.to_thread(self.search, video, language)
-
-    async def async_download(self, candidate: Candidate) -> DownloadedSubtitle:
-        import asyncio
-
-        return await asyncio.to_thread(self.download, candidate)
 
     def __repr__(self) -> str:  # pragma: no cover - 调试用
         return f"<ProviderAdapter {self.name}>"

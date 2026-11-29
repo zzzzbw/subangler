@@ -59,16 +59,6 @@ def to_plugin_name(name: str) -> str:
     return PROVIDER_NAME_MAP.get(name, name)
 
 
-def native_plugins(configured: list[str]) -> list[str]:
-    """过滤出 Subliminal 原生支持的插件名；其余（assrt/zimuku/subdl 等）留给自建 Adapter。"""
-    result = []
-    for name in configured:
-        plugin = to_plugin_name(name)
-        if plugin in SUBLIMINAL_PLUGINS and plugin not in result:
-            result.append(plugin)
-    return result
-
-
 def to_language(code: str) -> Language:
     """把配置中的语言码统一转为 babelfish Language。"""
     code = code.strip().lower()

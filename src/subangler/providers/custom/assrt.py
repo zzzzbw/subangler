@@ -29,7 +29,6 @@ from ...core.provider_base import (
     ProviderError,
     QuotaExceeded,
     ScoredClientMixin,
-    _safe_int,
     first_episode,
     video_query,
 )
@@ -160,8 +159,6 @@ class AssrtProvider(ProviderAdapter, ScoredClientMixin):
             release_name=release,
             subtype=str(sub.get("subtype") or ""),
             lang_desc=str((sub.get("lang") or {}).get("desc") or ""),
-            vote_score=_safe_int(sub.get("vote_score")) or 0,
-            size=_safe_int(sub.get("size")),
             extra=extra,
         )
         return self.scorer.score(cand, video)

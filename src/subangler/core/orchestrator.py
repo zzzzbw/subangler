@@ -70,7 +70,6 @@ class OrchestratorConfig:
     skip_existing: bool = True
     single_file: bool = False
     rate_limits: dict[str, int] = field(default_factory=dict)
-    provider_endpoints: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass

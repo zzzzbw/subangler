@@ -179,7 +179,3 @@ async def require_user(
     return user
 
 
-def get_current_user_optional(
-    session_token: str | None = Cookie(default=None, alias=COOKIE_NAME),
-) -> dict[str, Any] | None:
-    return get_auth_manager().validate_session(session_token or "")

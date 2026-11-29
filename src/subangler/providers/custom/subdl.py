@@ -112,7 +112,6 @@ class SubdlProvider(ProviderAdapter, ScoredClientMixin):
                 release_name=str(sub.get("release_name") or sub.get("file_name") or sub.get("name") or video.get("name") or ""),
                 fps=_to_float(sub.get("fps") or sub.get("framerate")),
                 hearing_impaired=bool(sub.get("hi")) if sub.get("hi") is not None else None,
-                size=int(sub.get("size") or 0) or None,
                 subtype=str(sub.get("format") or ""),
                 extra={"url": sub.get("url"), "lang": sub.get("lang") or sub.get("language")},
             )

@@ -59,7 +59,6 @@ class TaskContext:
             skip_existing=bool(store.get("output.skip_existing")),
             single_file=False,
             rate_limits=dict(store.get("providers.rate_limit") or {}),
-            provider_endpoints=dict(store.get("providers.endpoints") or {}),
         )
         configs: dict[str, Any] = {}
         api_key = store.get_secret("credentials.opensubtitles_api_key")
