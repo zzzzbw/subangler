@@ -1,16 +1,29 @@
 /**
- * SubAngler M3 真实浏览器界面操作验证。
- * 用 playwright-core 驱动本机 Edge，逐步操作 UI 并断言，截图存入 .ui-verify/shots。
+ * SubAngler 本机手工界面操作验证脚本（不是 CI 的一部分）。
+ * 用 playwright-core 驱动本机浏览器，逐步操作 UI 并断言，截图存入 .ui-verify/shots。
+ *
+ * 运行前必须设置：
+ *   UI_VERIFY_PASSWORD  管理员密码（必填，不提供默认值）
+ * 可选环境变量：
+ *   UI_VERIFY_USERNAME        管理员用户名（默认 admin）
+ *   UI_VERIFY_BROWSER         浏览器可执行文件路径
+ *   UI_VERIFY_PORT            服务端口（默认 8796）
+ *   UI_VERIFY_MEDIA_DIR       扫描用媒体目录（默认 ../.ui-verify/media）
+ *   UI_VERIFY_SRT_FILE        上传用字幕文件（默认 ../.ui-verify/ui-upload.zh.srt）
+ * 默认 fixtures 目录 ../.ui-verify/ 需自行准备，其中包含 media/ 与 ui-upload.zh.srt。
  */
 import { chromium } from 'playwright-core'
 import fs from 'node:fs'
 import path from 'node:path'
 
-const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'
-const BASE = 'http://127.0.0.1:8796'
+const PASSWORD = process.env.UI_VERIFY_PASSWORD
+if (!PASSWORD) throw new Error('UI_VERIFY_PASSWORD 未设置')
+const USERNAME = process.env.UI_VERIFY_USERNAME || 'admin'
+const EDGE = process.env.UI_VERIFY_BROWSER || 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'
+const BASE = `http://127.0.0.1:${process.env.UI_VERIFY_PORT || '8796'}`
 const SHOTS = path.resolve('../.ui-verify/shots')
-const MEDIA = path.resolve('../.ui-verify/media').replace(/\\/g, '/')
-const SRT = path.resolve('../.ui-verify/ui-upload.zh.srt')
+const MEDIA = path.resolve(process.env.UI_VERIFY_MEDIA_DIR || '../.ui-verify/media').replace(/\\/g, '/')
+const SRT = path.resolve(process.env.UI_VERIFY_SRT_FILE || '../.ui-verify/ui-upload.zh.srt')
 
 fs.mkdirSync(SHOTS, { recursive: true })
 
@@ -58,8 +71,8 @@ try {
   await shot('01-login-error')
 
   // 正确密码
-  await page.locator('input[autocomplete="username"]').fill('admin')
-  await page.locator('input[autocomplete="current-password"]').fill('Uiverify@2026')
+  await page.locator('input[autocomplete="username"]').fill(USERNAME)
+  await page.locator('input[autocomplete="current-password"]').fill(PASSWORD)
   await page.locator('button:has-text("登录")').click()
   await page.waitForTimeout(1200)
   check('登录后进入总览页', page.url() === BASE + '/' && await page.locator('.app-shell').count() > 0, page.url())
