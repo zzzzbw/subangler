@@ -6,7 +6,13 @@ import json
 
 import pytest
 
-from subangler.config import ConfigError, ConfigStore
+from subangler.config import (
+    DEFAULT_RATE_LIMITS,
+    ConfigError,
+    ConfigStore,
+    normalize_provider_name,
+    rate_limit_for,
+)
 
 
 @pytest.fixture
@@ -33,7 +39,44 @@ def test_default_values(store):
             store.get(retired)
     assert store.get("providers.min_score") == 60
     assert store.get("providers.selection_mode") == "score"
+    assert store.get("providers.rate_limit") == {"assrt": 20}
     assert store.get("output.skip_existing") is True
+
+
+def test_rate_limit_old_empty_dict_migrates_to_default(tmp_path):
+    """旧库升级：空限速字典补 ASSRT 默认 20；显式值（含 0）不被覆盖。"""
+    db = tmp_path / "old.db"
+    secret = tmp_path / "secret.key"
+    s = ConfigStore(db_path=db, secret_path=secret)
+    # 模拟旧库：限速为空字典
+    s.set("providers.rate_limit", {}, operator="test")
+    s2 = ConfigStore(db_path=db, secret_path=secret)
+    assert s2.get("providers.rate_limit") == {"assrt": 20}
+    # 显式设 0（不限速）后重启不应被默认值覆盖
+    s2.set("providers.rate_limit", {"assrt": 0}, operator="test")
+    s3 = ConfigStore(db_path=db, secret_path=secret)
+    assert s3.get("providers.rate_limit") == {"assrt": 0}
+
+
+def test_rate_limit_default_table_covers_all_providers():
+    """默认配额表：ASSRT 有官方默认 20；未登记源默认 0（不限速），未来新增源自动纳入。"""
+    assert rate_limit_for({}, "assrt") == 20
+    assert rate_limit_for({}, "subdl") == 0
+    assert rate_limit_for({}, "zimuku") == 0
+    assert rate_limit_for({}, "opensubtitlescom") == 0
+    assert rate_limit_for({}, "brand_new_provider") == 0  # 未来新增源无需改代码
+    assert DEFAULT_RATE_LIMITS == {"assrt": 20}
+
+
+def test_rate_limit_lookup_normalizes_provider_name():
+    """配额查找归一化：UI 规范名与字幕实例显示名（大小写/分隔符差异）能匹配。"""
+    # 显示名 "OpenSubtitles.com" / "opensubtitles-com" 都能命中 UI 存的 opensubtitlescom
+    limits = {"opensubtitlescom": 7}
+    assert normalize_provider_name("OpenSubtitles.com") == normalize_provider_name("opensubtitlescom")
+    assert rate_limit_for(limits, "OpenSubtitles.com") == 7
+    assert rate_limit_for(limits, "opensubtitles-com") == 7
+    # 显式 0 不被默认表覆盖
+    assert rate_limit_for({"assrt": 0}, "assrt") == 0
 
 
 def test_secret_encrypted_at_rest_and_masked(store):

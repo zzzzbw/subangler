@@ -295,3 +295,36 @@ def test_provider_toggle_and_health(api_env):
     r = client.post("/api/providers/assrt/reset-health")
     assert r.status_code == 200
     assert r.json()["state"] == "OK"
+
+
+def test_provider_rate_limit_setting(api_env):
+    """每源配额上限：PATCH 写入 providers.rate_limit，0 显式存储表示不限速。"""
+    client, db, video_id, cand_id = api_env
+    from subangler.config import get_config_store
+
+    store = get_config_store()
+    # 未配置时 ASSRT 看板回显官方默认 20，与工厂实际行为一致。
+    store.set("providers.rate_limit", {}, operator="test")
+    assrt = next(i for i in client.get("/api/providers").json()["items"] if i["name"] == "assrt")
+    assert assrt["rate_limit"] == 20
+
+    # 设置一个正数
+    r = client.patch("/api/providers/assrt", json={"rate_limit": 8})
+    assert r.status_code == 200
+    assert store.get("providers.rate_limit")["assrt"] == 8
+
+    # 看板接口回显该值
+    items = client.get("/api/providers").json()["items"]
+    assrt = next(i for i in items if i["name"] == "assrt")
+    assert assrt["rate_limit"] == 8
+
+    # 设为 0 → 显式存 0（不限速），不会被默认配额兜底回 20
+    r = client.patch("/api/providers/assrt", json={"rate_limit": 0})
+    assert r.status_code == 200
+    assert store.get("providers.rate_limit")["assrt"] == 0
+    assrt = next(i for i in client.get("/api/providers").json()["items"] if i["name"] == "assrt")
+    assert assrt["rate_limit"] == 0
+
+    # 负数 → 400
+    r = client.patch("/api/providers/assrt", json={"rate_limit": -1})
+    assert r.status_code == 400

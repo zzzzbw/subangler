@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ...config import ConfigStore
+from ...config import ConfigStore, rate_limit_for
 from ...core.provider_base import ProviderAdapter
 from ...core.quota import QuotaManager
 from .assrt import AssrtProvider
@@ -32,7 +32,7 @@ def build_custom_provider(
             token=token,
             base_url=endpoints.get("assrt") or str(store.get("providers.assrt_base_url")),
             quota=quota,
-            rate_limit=int(rate_limits.get("assrt") or 20),
+            rate_limit=rate_limit_for(rate_limits, "assrt"),
         )
 
     if name == "subdl":

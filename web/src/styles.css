@@ -363,6 +363,9 @@ textarea.config-input { font-family: ui-monospace, "SF Mono", Menlo, Consolas, m
 .provider-state { font-size: 11px; color: var(--muted); }
 .provider-meta { display: flex; gap: 16px; margin-top: 6px; font-size: 12px; color: var(--text-2); flex-wrap: wrap; }
 .provider-quota { display: flex; align-items: center; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+.provider-rate { display: flex; align-items: center; gap: 10px; margin-top: 8px; flex-wrap: wrap; }
+.provider-rate label { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-2); }
+.provider-rate .rate-input { width: 88px; padding: 5px 8px; }
 .provider-actions { display: flex; align-items: center; gap: 8px; }
 .credential-panel { margin-top: 14px; padding: 14px; border-top: 1px solid var(--border); background: var(--surface-2); border-radius: var(--radius-sm); }
 .credential-hint { font-size: 12px; color: var(--muted); margin-bottom: 12px; }

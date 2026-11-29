@@ -84,6 +84,8 @@ class AssrtProvider(ProviderAdapter):
     def _request(self, path: str, params: dict[str, Any]) -> dict[str, Any]:
         if not self.token:
             raise ProviderError("ASSRT token 未配置")
+        # ASSRT 官方配额是请求级（20 次/分钟，token 与 IP 共享），因此在这里按请求扣令牌。
+        # 编排层对 ASSRT 跳过下载级扣减（见 orchestrator 的 SELF_RATE_LIMITED），避免双重扣减。
         if self.quota and not self.quota.acquire_token(self.name, self.rate_limit):
             raise QuotaExceeded(f"ASSRT 本地限速 {self.rate_limit}/分钟")
         payload = {"token": self.token, **params}

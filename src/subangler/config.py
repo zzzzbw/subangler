@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import threading
 from dataclasses import dataclass
@@ -120,6 +121,34 @@ def normalize_flaresolverr_url(raw: str | None) -> str:
     return url
 
 
+# 各字幕源默认配额上限（请求/分钟），0 = 不限速。
+# 新增字幕源时如需默认限速，在这里登记一行即可，UI 显示、工厂、编排层限速会自动生效。
+# 目前只有 ASSRT 有官方配额数据（初始 20 次/分钟，token 与 IP 共享）；其他源默认不限速。
+DEFAULT_RATE_LIMITS: dict[str, int] = {"assrt": 20}
+
+
+def normalize_provider_name(name: str) -> str:
+    """归一化 Provider 名：忽略大小写与 . / _ / - 等分隔符。
+
+    UI 配置用的是规范名（如 opensubtitlescom），字幕实例显示名可能是
+    "OpenSubtitles.com"，两者需匹配到同一个配额条目。
+    """
+    return re.sub(r"[._-]", "", (name or "").strip().lower())
+
+
+def rate_limit_for(limits: dict | None, provider: str) -> int:
+    """解析某源的有效配额：显式配置优先，否则用默认表，未登记则 0（不限速）。
+
+    查找时对 key 做归一化匹配，兼容别名与大小写差异；显式 0 会被正确保留。
+    """
+    limits = limits or {}
+    key = normalize_provider_name(provider)
+    for cfg_key, cfg_value in limits.items():
+        if normalize_provider_name(str(cfg_key)) == key:
+            return max(0, int(cfg_value))
+    return max(0, int(DEFAULT_RATE_LIMITS.get(key, 0)))
+
+
 # 默认配置注册表：所有页面可配置项都在这里声明
 DEFAULTS: dict[str, ConfigEntry] = {
     # 系统固定为单中文：不再提供「默认下载语言」「仅用中文」等语言选择项。
@@ -133,7 +162,7 @@ DEFAULTS: dict[str, ConfigEntry] = {
     "providers.language_order": ConfigEntry("providers.language_order", "json", False, {"zh": ["assrt", "zimuku", "opensubtitles"]}, "中文字幕源顺序（单中文）"),
     "providers.min_score": ConfigEntry("providers.min_score", "int", False, 60, "最低接受评分"),
     "providers.timeout_seconds": ConfigEntry("providers.timeout_seconds", "int", False, 20, "请求超时"),
-    "providers.rate_limit": ConfigEntry("providers.rate_limit", "json", False, {}, "各源限速"),
+    "providers.rate_limit": ConfigEntry("providers.rate_limit", "json", False, dict(DEFAULT_RATE_LIMITS), "各源限速默认表（ASSRT 20/分钟，未登记源 0 不限速）"),
     "providers.endpoints": ConfigEntry("providers.endpoints", "json", False, {}, "站点 URL 覆盖"),
     "credentials.opensubtitles_api_key": ConfigEntry("credentials.opensubtitles_api_key", "str", True, "", "OpenSubtitles.com API Key"),
     "credentials.opensubtitles_username": ConfigEntry("credentials.opensubtitles_username", "str", True, "", "OpenSubtitles.com 用户名"),
@@ -236,6 +265,15 @@ class ConfigStore:
                 )
             # 清理历史遗留的多语言配置行（幂等，重复启动无害）。
             session.execute(delete(AppConfig).where(AppConfig.key.in_(self._RETIRED_KEYS)))
+            # 旧库升级：空的限速字典补上 ASSRT 官方默认配额；用户显式设置（含 0=不限速）不覆盖。
+            rate_row = session.get(AppConfig, "providers.rate_limit")
+            if rate_row is not None:
+                try:
+                    rate_value = json.loads(rate_row.value_json or "{}")
+                except (ValueError, TypeError):
+                    rate_value = {}
+                if isinstance(rate_value, dict) and not rate_value:
+                    rate_row.value_json = json.dumps(DEFAULT_RATE_LIMITS, ensure_ascii=False)
             session.commit()
 
     def _bootstrap_env(self) -> None:

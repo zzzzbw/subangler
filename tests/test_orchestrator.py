@@ -9,7 +9,8 @@ from unittest.mock import MagicMock
 from babelfish import Language
 from subliminal.subtitle import Subtitle
 
-from subangler.core.orchestrator import DownloadOrchestrator, OrchestratorConfig
+from subangler.config import normalize_provider_name
+from subangler.core.orchestrator import SELF_RATE_LIMITED, DownloadOrchestrator, OrchestratorConfig
 from subangler.core.quota import QuotaManager
 from subangler.core.subliminal_adapter import to_language
 
@@ -338,3 +339,39 @@ def test_download_failure_does_not_crash(quota):
     assert results[0].status == "failed"
     assert "network down" in results[0].reason
     assert quota.health("opensubtitles").state == "OK"  # 首次失败未熔断
+
+
+def test_non_self_limited_provider_rate_limit_enforced(quota):
+    """非自带限速的源：编排层按归一化配额真实扣令牌，超额则 throttled。"""
+    video = make_video("/media/show.mkv")
+    sub = make_sub(provider="OpenSubtitles.com")  # 显示名带大小写与点号
+    kernel = _scored_kernel(video, {sub: 90}, {"sub": sub})
+
+    logs: list[dict] = []
+    # UI 存的是规范名 opensubtitlescom；显示名 OpenSubtitles.com 应归一化命中。
+    cfg = OrchestratorConfig(
+        languages=["en"], providers=["opensubtitlescom"], min_score=60,
+        rate_limits={"opensubtitlescom": 1},
+    )
+    orch = DownloadOrchestrator(cfg, kernel, quota, on_decision=logs.append)
+
+    first = orch.download_video("/media/show.mkv")[0]
+    assert first.status == "downloaded"  # 第一集拿到令牌
+    second = orch.download_video("/media/show.mkv")[0]
+    assert second.status == "throttled"  # 第二集令牌耗尽
+    assert any(r.get("step") == "rate_limited" for r in logs)
+
+
+def test_self_limited_provider_skips_download_level_token(quota):
+    """自带请求级限速的源（ASSRT）：编排层不重复扣下载级令牌。
+
+    ASSRT 是自建源，其请求级限速在 AssrtProvider._request 内执行；
+    这里直接验证编排层判断条件（归一化后在 SELF_RATE_LIMITED 中，
+    并且配额能按归一化 key 解析到），确保下载级扣减会被跳过。
+    """
+    from subangler.config import rate_limit_for
+
+    assert normalize_provider_name("assrt") in SELF_RATE_LIMITED
+    # 即便 UI 存的是显示名变体，也能归一化命中配额，从而被 SELF_RATE_LIMITED 跳过。
+    assert rate_limit_for({"assrt": 5}, "ASSRT") == 5
+    assert normalize_provider_name("ASSRT") in SELF_RATE_LIMITED

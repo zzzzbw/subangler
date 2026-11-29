@@ -19,6 +19,9 @@ export default function Providers({ push }: { push: ToastPush }) {
   const [credTest, setCredTest] = useState<Record<string, string>>({})
   const [selectionMode, setSelectionMode] = useState('score')
   const [modeBusy, setModeBusy] = useState(false)
+  // 每源配额上限（请求/分钟）的编辑草稿，0 表示不限速。
+  const [rateDraft, setRateDraft] = useState<Record<string, string>>({})
+  const [rateBusy, setRateBusy] = useState<string | null>(null)
 
   const load = useCallback(async () => {
     try {
@@ -30,6 +33,14 @@ export default function Providers({ push }: { push: ToastPush }) {
       setItems(data)
       const mode = configData.items.find((i) => i.key === 'providers.selection_mode')?.value
       setSelectionMode(mode === 'order' ? 'order' : 'score')
+      // 配额草稿以服务端值为准；已有未保存编辑时不覆盖。
+      setRateDraft((prev) => {
+        const next = { ...prev }
+        for (const p of data) {
+          if (next[p.name] === undefined) next[p.name] = String(p.rate_limit ?? 0)
+        }
+        return next
+      })
       // 凭证输入框以掩码值作为初始草稿；已展开的不覆盖用户输入。
       setCredDraft((prev) => {
         const next = { ...prev }
@@ -77,6 +88,20 @@ export default function Providers({ push }: { push: ToastPush }) {
   async function resetHealth(p: ProviderItem) {
     try { await api.post(`/api/providers/${encodeURIComponent(p.name)}/reset-health`); push('已解除熔断'); load() }
     catch (e) { push((e as Error).message, 'error') }
+  }
+
+  async function saveRateLimit(p: ProviderItem) {
+    const raw = rateDraft[p.name] ?? '0'
+    const value = Number(raw)
+    if (!Number.isInteger(value) || value < 0) { push('配额上限需为 0 或正整数', 'error'); return }
+    setRateBusy(p.name)
+    try {
+      await api.patch(`/api/providers/${encodeURIComponent(p.name)}`, { rate_limit: value })
+      push(value === 0 ? `${p.display_name} 已设为不限速` : `${p.display_name} 配额上限已设为 ${value}/分钟`, 'ok')
+      setRateDraft((prev) => ({ ...prev, [p.name]: String(value) }))
+      load()
+    } catch (e) { push((e as Error).message, 'error') }
+    finally { setRateBusy(null) }
   }
 
   async function viewQuota(p: ProviderItem) {
@@ -202,7 +227,7 @@ export default function Providers({ push }: { push: ToastPush }) {
       <div className="page-head">
         <div>
           <h1>字幕源</h1>
-          <p className="page-sub">卡片可拖拽调整优先级 · 凭证、启停、连接测试与熔断管理即时生效</p>
+          <p className="page-sub">卡片可拖拽调整优先级 · 凭证、配额上限、启停、连接测试与熔断管理即时生效</p>
         </div>
         <div className="head-actions">
           <label className="mode-select" title="评分优先：选评分最高的候选；排序优先：按下方顺序选第一个达到最低评分的候选">
@@ -249,6 +274,20 @@ export default function Providers({ push }: { push: ToastPush }) {
                       <span>{p.credential_configured === null ? '无需凭证' : p.credential_configured ? '凭证已配置' : '凭证未配置'}</span>
                       {p.fail_count > 0 && <span className="warn-text">失败 {p.fail_count} 次</span>}
                       {p.cooldown_until && <span className="warn-text">冷却至 {formatTime(p.cooldown_until)}</span>}
+                    </div>
+                    <div className="provider-rate">
+                      <label title="每分钟最多请求次数，降低可减少被站点限流导致的熔断；0 表示不限速">
+                        配额上限
+                        <input className="config-input rate-input" type="number" min={0} step={1}
+                          value={rateDraft[p.name] ?? String(p.rate_limit ?? 0)}
+                          onChange={(e) => setRateDraft((prev) => ({ ...prev, [p.name]: e.target.value }))} />
+                        <span className="muted">次/分钟（0 = 不限速）</span>
+                      </label>
+                      {(rateDraft[p.name] ?? String(p.rate_limit ?? 0)) !== String(p.rate_limit ?? 0) && (
+                        <button className="btn btn-sm btn-primary" onClick={() => saveRateLimit(p)} disabled={rateBusy === p.name}>
+                          {rateBusy === p.name ? '保存中…' : '保存'}
+                        </button>
+                      )}
                     </div>
                     {q && <div className="provider-quota">
                       <span className="muted">本地配额：</span>
@@ -304,8 +343,9 @@ export default function Providers({ push }: { push: ToastPush }) {
       )}
 
       <p className="hint-block">
-        说明：凭证可直接在各源卡片内「凭证」处管理；原生源来自 Subliminal 插件，自建源（ASSRT / SubDL / Zimuku）
-        使用各自官方协议。优先级仅影响同级评分的先后，实际选择仍以匹配分数为准。
+        说明：凭证可直接在各源卡片内「凭证」处管理；配额上限控制该源每分钟最多请求次数，降低可减少被站点限流（429/403/509），
+        从而减少连续失败触发的熔断。ASSRT 默认 20 次/分钟（官方初始配额），可直接修改；0 表示不限速。原生源来自 Subliminal 插件，
+        自建源（ASSRT / SubDL / Zimuku）使用各自官方协议。
       </p>
     </div>
   )

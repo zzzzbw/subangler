@@ -24,6 +24,7 @@ from babelfish import Language
 from subliminal.subtitle import Subtitle
 from subliminal.video import Video
 
+from ..config import normalize_provider_name, rate_limit_for
 from .provider_base import Candidate, DownloadedSubtitle, ProviderAdapter, ProviderError
 from .quota import QuotaManager
 from .subliminal_adapter import (
@@ -36,6 +37,11 @@ from .subliminal_adapter import (
 )
 
 logger = logging.getLogger(__name__)
+
+# 自带请求级令牌桶的源：其内部已按每次 HTTP 请求扣令牌（配额语义更精确），
+# 编排层对这类源跳过下载级扣减，避免对同一 key 双重扣减。
+# 新增自带请求级限速的源时，在这里登记归一化后的源名即可。
+SELF_RATE_LIMITED = frozenset({"assrt"})
 
 
 @dataclass
@@ -323,13 +329,16 @@ class DownloadOrchestrator:
         provider = best_item.provider
         best_score = best_item.score
 
-        # 5) 限速检查（令牌桶）
-        rate = self.config.rate_limits.get(provider, 0)
-        if not self.quota.acquire_token(provider, rate):
-            self._log("rate_limited", provider=provider, video=video.name)
-            return DownloadOutcome(path, lang_code, "throttled", provider=provider,
-                                   reason=f"{provider} 触发限速", candidates=candidate_views,
-                                   candidate_records=candidate_records)
+        # 5) 限速检查（令牌桶）：未自带请求级限速的源统一走这里的下载级扣减。
+        #    provider 名归一化匹配配额条目，兼容原生源显示名与 UI 规范名的大小写/别名差异。
+        #    ASSRT 等自带请求级限速的源跳过此处（其内部每次请求已扣令牌）。
+        rate = rate_limit_for(self.config.rate_limits, provider)
+        if rate > 0 and normalize_provider_name(provider) not in SELF_RATE_LIMITED:
+            if not self.quota.acquire_token(provider, rate):
+                self._log("rate_limited", provider=provider, video=video.name)
+                return DownloadOutcome(path, lang_code, "throttled", provider=provider,
+                                       reason=f"{provider} 触发限速", candidates=candidate_views,
+                                       candidate_records=candidate_records)
 
         # 6) 下载 + 落盘（按来源分派）
         try:

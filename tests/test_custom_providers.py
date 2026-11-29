@@ -41,6 +41,28 @@ def srt_zip() -> bytes:
 
 # ---------------- ASSRT ----------------
 
+def test_assrt_factory_rate_limit_semantics(tmp_path):
+    """字幕源配额上限：未配置默认 20，显式 0 不限速，正值按设置生效。"""
+    from subangler.config import ConfigStore
+    from subangler.core.quota import QuotaManager
+    from subangler.providers.custom.factory import build_custom_provider
+
+    store = ConfigStore(db_path=tmp_path / "app.db", secret_path=tmp_path / "secret.key")
+    store.set("credentials.assrt_token", "token-12345")
+    quota = QuotaManager(str(tmp_path / "app.db"))
+
+    # 未配置 → 默认 20/分钟
+    assert build_custom_provider("assrt", store, quota).rate_limit == 20
+
+    # 显式 0 → 不限速（不能被 `or 20` 覆盖）
+    store.set("providers.rate_limit", {"assrt": 0})
+    assert build_custom_provider("assrt", store, quota).rate_limit == 0
+
+    # 正值 → 按设置生效
+    store.set("providers.rate_limit", {"assrt": 8})
+    assert build_custom_provider("assrt", store, quota).rate_limit == 8
+
+
 def test_assrt_search_and_language_filter():
     data = json.loads(fixture("assrt_search.json"))
 

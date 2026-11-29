@@ -13,9 +13,13 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from ...auth import require_user
-from ...config import get_config_store
+from ...config import get_config_store, rate_limit_for
 from ...core.quota import QuotaManager
-from ...providers.custom.factory import CUSTOM_PROVIDER_NAMES, build_custom_provider, provider_descriptors
+from ...providers.custom.factory import (
+    CUSTOM_PROVIDER_NAMES,
+    build_custom_provider,
+    provider_descriptors,
+)
 from ...core.subliminal_adapter import SUBLIMINAL_PLUGINS, to_plugin_name
 
 logger = logging.getLogger(__name__)
@@ -117,7 +121,8 @@ def list_providers() -> dict:
             "state": h.get("state", "OK"),
             "fail_count": h.get("fail_count", 0),
             "cooldown_until": h.get("cooldown_until"),
-            "rate_limit": rate_limits.get(name),
+            # 回显有效配额（显式配置优先，否则默认表），与编排层限速、工厂行为一致。
+            "rate_limit": rate_limit_for(rate_limits, name),
             "credential_configured": credential_configured,
             "credential_fields": cred_fields,
         })
@@ -133,6 +138,8 @@ def providers_health() -> dict:
 class ProviderUpdate(BaseModel):
     enabled: bool | None = None
     priority: int | None = None
+    # 每源配额上限（请求数/分钟），0 表示不限速；None 表示不修改。
+    rate_limit: int | None = None
 
 
 @router.patch("/{name}")
@@ -152,6 +159,13 @@ def update_provider(name: str, payload: ProviderUpdate) -> dict:
         priority = [p for p in priority if p != name]
         priority.insert(max(0, min(payload.priority, len(priority))), name)
         store.set("providers.priority", list(dict.fromkeys(priority)), operator="ui")
+    if payload.rate_limit is not None:
+        if payload.rate_limit < 0:
+            raise HTTPException(status_code=400, detail="配额上限不能为负数")
+        limits = dict(store.get("providers.rate_limit") or {})
+        # 显式存 0 表示不限速；不能移除条目，否则 ASSRT 会被默认配额兜底回 20。
+        limits[name] = payload.rate_limit
+        store.set("providers.rate_limit", limits, operator="ui")
     return {"ok": True, "name": name}
 
 
