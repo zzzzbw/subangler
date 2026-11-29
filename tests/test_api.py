@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -42,6 +44,29 @@ def test_health_is_public(client):
     resp = client.get("/api/health")
     assert resp.status_code == 200
     assert "checks" in resp.json()
+
+
+def test_health_full_requires_login(client):
+    assert client.get("/api/health/full").status_code == 401
+
+
+def test_health_probe_true_requires_login(client):
+    assert client.get("/api/health", params={"probe_providers": "true"}).status_code == 401
+
+
+def test_health_probe_1_requires_login(client):
+    assert client.get("/api/health", params={"probe_providers": "1"}).status_code == 401
+
+
+def test_health_full_after_login(client, monkeypatch):
+    import subangler.api.routes.health as health_routes
+
+    report = SimpleNamespace(to_dict=lambda: {"ok": True, "checks": []})
+    monkeypatch.setattr(health_routes, "run_doctor", lambda **kwargs: report)
+    client.post("/api/auth/login", json={"username": "admin", "password": "test-password-123"})
+    resp = client.get("/api/health/full")
+    assert resp.status_code == 200
+    assert resp.json()["ok"] is True
 
 
 def test_config_requires_login(client):

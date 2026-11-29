@@ -31,7 +31,10 @@ from .worker.runner import WorkerRunner
 from .worker.scheduler import ScanScheduler
 from .worker.tasks import TaskContext
 
+# /docs 与 /openapi.json 当前刻意免登录，便于查看接口说明；
+# /api/health 仅无探测参数的轻量检查免登录（Docker healthcheck 使用）。
 PUBLIC_PATHS = {"/api/health", "/api/auth/login", "/docs", "/openapi.json"}
+_PROBE_VALUES = {"1", "true", "yes", "on"}
 
 
 _worker: WorkerRunner | None = None
@@ -65,7 +68,11 @@ app = FastAPI(
 @app.middleware("http")
 async def auth_gate(request: Request, call_next):  # type: ignore[no-untyped-def]
     path = request.url.path
-    if path.startswith("/api/") and path not in PUBLIC_PATHS and not path.startswith("/api/health"):
+    is_public = path in PUBLIC_PATHS
+    if path == "/api/health" and request.query_params.get("probe_providers", "").lower() in _PROBE_VALUES:
+        # 带探测参数的检查会用库中凭证访问外部字幕站，必须登录
+        is_public = False
+    if path.startswith("/api/") and not is_public:
         from .auth import get_auth_manager
 
         token = request.cookies.get("subangler_session", "")
