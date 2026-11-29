@@ -301,6 +301,13 @@ def test_delete_library_cascades_dependents(client):
         assert s.execute(select(DecisionLog)).scalars().all() == []
 
 
+def test_login_returns_real_user_id(client):
+    resp = client.post("/api/auth/login", json={"username": "admin", "password": "test-password-123"})
+    assert resp.status_code == 200
+    assert resp.json()["id"] > 0
+    assert resp.json()["username"] == "admin"
+
+
 def test_provider_test_does_not_accumulate_failures(client, monkeypatch):
     """手动点「测试」失败不应累计熔断计数。"""
     import subangler.api.routes.providers as providers_routes

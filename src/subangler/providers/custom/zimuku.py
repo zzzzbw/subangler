@@ -179,7 +179,7 @@ class ZimukuProvider(ProviderAdapter):
             if any(m in html.lower() for m in _CAPTCHA_MARKERS):
                 return False, "疑似验证码/反爬拦截"
             return True, "站点可访问"
-        except (ProviderError, CaptchaError) as exc:
+        except ProviderError as exc:
             return False, str(exc)
 
     @staticmethod

@@ -31,6 +31,8 @@ def login(payload: LoginRequest, response: Response) -> UserInfo:
     token = manager.login(payload.username, payload.password)
     if not token:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="用户名或密码错误")
+    manager.prune_expired()
+    info = manager.validate_session(token) or {"id": 0, "username": payload.username}
     response.set_cookie(
         key=COOKIE_NAME,
         value=token,
@@ -39,7 +41,7 @@ def login(payload: LoginRequest, response: Response) -> UserInfo:
         max_age=int(manager.session_hours * 3600),
         path="/",
     )
-    return UserInfo(id=0, username=payload.username)
+    return UserInfo(id=info["id"], username=info["username"])
 
 
 @router.post("/logout")

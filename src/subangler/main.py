@@ -25,7 +25,7 @@ from .api.routes import jobs as jobs_routes
 from .api.routes import libraries as libraries_routes
 from .api.routes import providers as providers_routes
 from .api.routes import videos as videos_routes
-from .auth import init_auth_from_config
+from .auth import get_auth_manager, init_auth_from_config
 from .config import current_log_level, get_config_store
 from .worker.runner import WorkerRunner
 from .worker.scheduler import ScanScheduler
@@ -46,6 +46,7 @@ async def lifespan(app: FastAPI):
     global _worker, _scheduler
     store = get_config_store()
     init_auth_from_config(db_path=str(store.db_path))
+    get_auth_manager().prune_expired()
     ctx = TaskContext(db_path=str(store.db_path), config_store=store)
     app.state.ctx = ctx
     _worker = WorkerRunner(ctx)

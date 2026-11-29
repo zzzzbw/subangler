@@ -12,15 +12,16 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from argon2 import PasswordHasher
+from argon2.exceptions import VerifyMismatchError, VerificationError
+from fastapi import Cookie, Depends, HTTPException, Request, status
+from sqlalchemy import Boolean, Column, DateTime, Integer, String, create_engine, event, func, select
+from sqlalchemy.orm import declarative_base, sessionmaker
 
 
 def _utcnow_naive() -> datetime:
     """naive UTC：SQLite DateTime 列不带时区，存储与比较需统一。"""
     return datetime.now(timezone.utc).replace(tzinfo=None)
-from argon2.exceptions import VerifyMismatchError, VerificationError
-from fastapi import Cookie, Depends, HTTPException, Request, status
-from sqlalchemy import Boolean, Column, DateTime, Integer, String, create_engine, event, func, select
-from sqlalchemy.orm import declarative_base, sessionmaker
+
 
 Base = declarative_base()
 _ph = PasswordHasher()
