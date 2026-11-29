@@ -16,6 +16,7 @@ from urllib.parse import quote, urljoin
 import httpx
 from bs4 import BeautifulSoup
 
+from ... import __version__
 from ...config import normalize_flaresolverr_url
 from ...core.provider_base import (
     Candidate,
@@ -101,7 +102,7 @@ class ZimukuProvider(ProviderAdapter):
         self.scorer = UnifiedScorer()
 
     def _headers(self) -> dict[str, str]:
-        headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) subangler/0.1"}
+        headers = {"User-Agent": f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) subangler/{__version__}"}
         if self.cookies:
             headers["Cookie"] = self.cookies
         return headers

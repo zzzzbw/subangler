@@ -93,7 +93,7 @@ export default function App() {
         <header className="topbar">
           <div className="crumb">{NAV.find((n) => n.to === location.pathname)?.label || 'SubAngler'}</div>
           <div className="topbar-right">
-            <span className="version">v0.1.0 · M3</span>
+            <span className="version">v0.1.0</span>
           </div>
         </header>
         <div className="content">

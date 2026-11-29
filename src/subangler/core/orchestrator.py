@@ -4,12 +4,12 @@
   scan -> refine -> list(每源配额/熔断检查) -> score -> 阈值判定 -> download -> save
 每一步写 decision_log，失败可解释、可降级。
 
-M2 增强：
+能力说明：
  - 统一候选结构 Candidate，原生 Subliminal Provider 与自建 Provider（ASSRT/SubDL/Zimuku）
    走同一套评分/阈值/下载分派。
  - 统一按 enabled + priority 路由 Provider；系统固定为单中文，仅处理中文字幕轮次。
  - 阈值不达标的候选带出到 candidate_records，供上层入库做人工挑选。
- - 构造签名保持向后兼容：custom_providers 默认空，M1 行为不变。
+ - 构造签名保持向后兼容：custom_providers 默认空。
 """
 
 from __future__ import annotations
@@ -54,7 +54,7 @@ class DownloadOutcome:
     subtitle_path: str | None = None
     reason: str = ""
     candidates: list[dict[str, Any]] = field(default_factory=list)
-    # M2: 所有候选对象（含 external_id），供入库人工挑选
+    # 所有候选对象（含 external_id），供入库人工挑选
     candidate_records: list[Candidate] = field(default_factory=list)
 
 

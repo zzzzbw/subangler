@@ -8,6 +8,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
+from ... import __version__
 from ...auth import require_user
 from ...config import DEFAULTS, ConfigError, get_config_store
 from ...doctor import probe_flaresolverr
@@ -140,7 +141,7 @@ def test_connection(payload: TestConnectionRequest) -> dict[str, Any]:
     url, header_name, credential = endpoints[payload.provider]
     if not credential:
         raise HTTPException(status_code=400, detail="凭证为空")
-    headers = {"User-Agent": "subangler/0.1", header_name: credential}
+    headers = {"User-Agent": f"subangler/{__version__}", header_name: credential}
     try:
         resp = httpx.get(url, headers=headers, timeout=12)
     except Exception as exc:  # noqa: BLE001

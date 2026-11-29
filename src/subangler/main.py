@@ -111,7 +111,7 @@ else:
         return {
             "name": "subangler",
             "version": __version__,
-            "note": "M0 API 已就绪；Web UI 将在 M3 接入。Swagger 文档见 /docs",
+            "note": "静态 UI 未构建；Swagger 文档见 /docs",
         }
 
 

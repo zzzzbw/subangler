@@ -1,4 +1,4 @@
-"""统一 Provider 抽象层（M2）。
+"""统一 Provider 抽象层。
 
 定义一个与来源无关的统一候选结构 Candidate，以及 ProviderAdapter 接口：
 search(video, language) -> list[Candidate]、download(candidate) -> DownloadedSubtitle。

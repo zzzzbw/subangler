@@ -1,7 +1,7 @@
 """定时扫描：按 media_library.scan_cron 触发 scan_library 任务。
 
-M1 只支持"每日 HH:MM"格式（与默认配置 0 3 * * * 中的小时/分钟对应），
-M2 再扩展完整 cron 表达式。用线程定时检查，避免引入 APScheduler 依赖。
+仅支持 "分 时 * * *" 格式（与默认配置 0 3 * * * 对应）。
+用线程定时检查，避免引入 APScheduler 依赖。
 """
 
 from __future__ import annotations

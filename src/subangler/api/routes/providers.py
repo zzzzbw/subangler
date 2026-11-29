@@ -125,7 +125,7 @@ def list_providers() -> dict:
 
 @router.get("/health")
 def providers_health() -> dict:
-    """兼容 M1 的 /api/jobs/providers/health 之外的独立健康入口。"""
+    """字幕源健康状态入口。"""
     return {"items": _quota().all_health()}
 
 

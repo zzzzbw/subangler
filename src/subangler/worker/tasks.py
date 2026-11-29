@@ -77,7 +77,7 @@ class TaskContext:
             configs["opensubtitlescom"] = {"api_key": api_key, "username": username, "password": password}
 
         kernel = SubliminalKernel(provider_names=cfg.providers, provider_configs=configs)
-        # M2: 自建 Provider（按配置构建，凭证缺失自动跳过）
+        # 自建 Provider（按配置构建，凭证缺失自动跳过）
         custom = build_custom_providers(enabled, store, self.quota)
 
         def on_decision(record: dict[str, Any]) -> None:
@@ -270,7 +270,7 @@ def run_download_batch(ctx: TaskContext, video_ids: list[int], languages: list[s
                 "subtitle_path": outcome.subtitle_path,
                 "detail": outcome.reason,
             })
-            # M2: 候选入库（人工挑选）。先查该视频对应的 DB id。
+            # 候选入库（人工挑选）。先查该视频对应的 DB id。
             with ctx.SessionLocal() as session:
                 video_row = session.get(Video, video.id)
             if video_row and outcome.candidate_records:

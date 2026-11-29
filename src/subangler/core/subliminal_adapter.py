@@ -125,7 +125,7 @@ class SubliminalKernel:
              exclude_patterns: list[str] | None = None) -> list[Video]:
         """扫描目录；scan_depth / exclude_patterns 由每个媒体库独立配置。
 
-        未传过滤条件时走 subliminal 原生扫描，保持 M1 行为不变。
+        未传过滤条件时走 subliminal 原生扫描。
         """
         if scan_depth is None and not exclude_patterns:
             return subliminal_scan_videos(str(path), age=age)

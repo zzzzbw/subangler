@@ -1,6 +1,6 @@
 """Worker：消费 job 表里的 PENDING 任务。
 
-M1 用进程内后台线程轮询，接口保持简单；M2+ 可替换为 Redis/ARQ 而不改 TaskContext。
+进程内后台线程轮询，接口保持简单；未来可替换为 Redis/ARQ 而不改 TaskContext。
 """
 
 from __future__ import annotations

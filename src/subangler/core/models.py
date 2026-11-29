@@ -1,6 +1,6 @@
 """领域模型（SQLAlchemy ORM）。
 
-M0 建全部表，后续阶段逐步启用。表结构见设计方案第 4 节。
+建全部表，表结构见设计方案第 4 节。
 """
 
 from __future__ import annotations
@@ -107,7 +107,7 @@ class DecisionLog(Base):
     video_id = Column(Integer, ForeignKey("video.id"), nullable=True, index=True)
     step = Column(String(64), nullable=False)
     provider = Column(String(64), nullable=True)
-    language = Column(String(16), nullable=True)  # 决策所属语言轮次（zh/en），避免前端靠顺序猜测
+    language = Column(String(16), nullable=True)  # 决策所属语言（系统固定单中文 zh），避免前端靠顺序猜测
     candidate_json = Column(Text, nullable=True)
     score = Column(Integer, nullable=True)
     reason = Column(Text, nullable=True)
@@ -127,7 +127,7 @@ class ProviderHealth(Base):
 
 
 class CandidateRow(Base):
-    """待人工挑选的字幕候选（M2）。下载地址有时效，只存 external_id，安装时由 Provider 重新解析。"""
+    """待人工挑选的字幕候选。下载地址有时效，只存 external_id，安装时由 Provider 重新解析。"""
 
     __tablename__ = "candidate"
     __table_args__ = (UniqueConstraint("video_id", "language", "provider", "external_id", name="uq_candidate"),)
