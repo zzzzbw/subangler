@@ -6,10 +6,12 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import threading
 import time
 from datetime import datetime
+from typing import Callable
 
 from sqlalchemy import select
 
@@ -20,9 +22,12 @@ logger = logging.getLogger(__name__)
 
 
 class ScanScheduler:
-    def __init__(self, ctx: TaskContext, check_interval_seconds: int = 60):
+    def __init__(self, ctx: TaskContext, check_interval_seconds: int = 60,
+                 now_fn: Callable[[], datetime] | None = None):
         self.ctx = ctx
         self.check_interval = check_interval_seconds
+        # 可注入当前时间，便于测试"到点触发"而不依赖真实时钟。
+        self._now = now_fn or datetime.now
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._last_run: dict[int, str] = {}
@@ -60,7 +65,7 @@ class ScanScheduler:
             self._stop.wait(self.check_interval)
 
     def _check(self) -> None:
-        now = datetime.now()
+        now = self._now()
         today = now.strftime("%Y-%m-%d")
         with self.ctx.SessionLocal() as session:
             libs = session.execute(select(MediaLibrary).where(MediaLibrary.enabled.is_(True))).scalars().all()
@@ -76,6 +81,6 @@ class ScanScheduler:
                 if self._last_run.get(lib.id) == key:
                     continue
                 self._last_run[lib.id] = key
-                session.add(Job(type="scan_library", payload_json=f'{{"library_id": {lib.id}}}', state="PENDING"))
+                session.add(Job(type="scan_library", payload_json=json.dumps({"library_id": lib.id}), state="PENDING"))
                 session.commit()
                 logger.info("scheduled scan for library %s", lib.id)

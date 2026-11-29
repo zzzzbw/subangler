@@ -166,7 +166,7 @@ def trigger_scan(library_id: int, ctx: TaskContext = Depends(get_ctx)) -> dict:
     with ctx.SessionLocal() as session:
         if not session.get(MediaLibrary, library_id):
             raise HTTPException(status_code=404, detail="媒体库不存在")
-        job = Job(type="scan_library", payload_json=f'{{"library_id": {library_id}}}', state="PENDING")
+        job = Job(type="scan_library", payload_json=json.dumps({"library_id": library_id}), state="PENDING")
         session.add(job)
         session.commit()
         session.refresh(job)
