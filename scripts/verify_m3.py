@@ -1,4 +1,4 @@
-"""M3 验收：在子进程启动服务，验证 SPA 路由、静态资源、鉴权门禁与新增 API。
+"""Web UI 托管验收：在子进程启动服务，验证 SPA 路由、静态资源、鉴权门禁与新增 API。
 
 不依赖真实浏览器；用 httpx 验证单端口托管与前后端契约。
 运行： .venv/Scripts/python verify_m3.py
@@ -40,7 +40,7 @@ def free_port() -> bool:
 
 
 def main() -> int:
-    print("=== M3 验收：Web UI 单端口托管 ===")
+    print("=== Web UI 托管验收：单端口托管 ===")
     if not free_port():
         print(f"端口 {PORT} 被占用，请先释放"); return 1
 

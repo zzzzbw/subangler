@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# M0 验收脚本：在 WSL/Git Bash 中运行
+# 基础冒烟验收：在 WSL/Git Bash 中运行
 set -e
 cd "$(dirname "$0")/.."
 PY=.venv/Scripts/python
@@ -35,4 +35,4 @@ print("login:", r.status_code)
 r = c.get("/api/config")
 print("config:", r.status_code, "items:", len(r.json().get("items", [])))
 PY
-echo "== M0 验收完成 =="
+echo "== 基础冒烟验收完成 =="

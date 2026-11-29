@@ -1,7 +1,6 @@
 """任务处理：scan_library 与 download_batch。
 
-任务状态机 PENDING -> RUNNING -> SUCCESS/PARTIAL/FAILED/SKIPPED，
-幂等键 (video_id, language, provider_set_version) 防止重复落盘。
+任务状态机 PENDING -> RUNNING -> SUCCESS/PARTIAL/FAILED。
 """
 
 from __future__ import annotations
