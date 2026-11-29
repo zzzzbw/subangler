@@ -191,6 +191,11 @@ export default function Settings({ push }: { push: ToastPush }) {
               </div>
             )}
           </Card>
+
+          <p className="hint-block">
+            说明：字幕源的启停与顺序请到「字幕源」页管理；修改密码请使用上方「修改密码」卡片，
+            这些项目不在通用配置中重复展示。
+          </p>
         </div>
       </div>
     </div>

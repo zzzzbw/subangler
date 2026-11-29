@@ -74,6 +74,21 @@ def test_config_requires_login(client):
     assert client.patch("/api/config", json={"values": {}}).status_code == 401
 
 
+def test_settings_hidden_keys_not_in_list(client):
+    """设置页双入口键不在 /api/config 列表展示，但导出仍完整（备份迁移用）。"""
+    client.post("/api/auth/login", json={"username": "admin", "password": "test-password-123"})
+    keys = {item["key"] for item in client.get("/api/config").json()["items"]}
+    for hidden in ("providers.enabled", "providers.priority", "security.admin_password"):
+        assert hidden not in keys
+    # 其它配置仍正常展示
+    assert "providers.min_score" in keys
+    assert "credentials.assrt_token" in keys
+    # 导出包含全部键
+    exported = client.get("/api/config/export").json()
+    for hidden in ("providers.enabled", "providers.priority", "security.admin_password"):
+        assert hidden in exported
+
+
 def test_login_then_read_and_update_config(client):
     resp = client.post("/api/auth/login", json={"username": "admin", "password": "test-password-123"})
     assert resp.status_code == 200

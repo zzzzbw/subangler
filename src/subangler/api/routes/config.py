@@ -13,6 +13,14 @@ from ...doctor import probe_flaresolverr, probe_provider
 
 router = APIRouter(prefix="/api/config", tags=["config"], dependencies=[Depends(require_user)])
 
+# 设置页不展示的双入口键：这些配置有专属管理入口，放在通用设置页会造成两处可改、口径易分叉。
+# - providers.enabled / providers.priority：由「字幕源」页卡片启停与拖拽顺序管理；
+# - security.admin_password：由设置页「修改密码」卡片通过 /api/auth/change-password 管理。
+# 仅从列表接口隐藏；导入/导出仍包含全部键以保证备份迁移完整。
+_SETTINGS_HIDDEN_KEYS = frozenset({
+    "providers.enabled", "providers.priority", "security.admin_password",
+})
+
 
 class ConfigItem(BaseModel):
     key: str
@@ -58,7 +66,7 @@ def list_config() -> dict[str, Any]:
     store = get_config_store()
     return {
         "version": store.version,
-        "items": [_item(key, entry, store) for key, entry in DEFAULTS.items()],
+        "items": [_item(key, entry, store) for key, entry in DEFAULTS.items() if key not in _SETTINGS_HIDDEN_KEYS],
     }
 
 
