@@ -65,6 +65,53 @@ def _status_condition(status: str | None):
     return Video.status == status
 
 
+@router.get("/stats")
+def video_stats() -> dict:
+    """全库字幕统计（不截断），口径与总览页原先前端计算一致。"""
+    ctx = _ctx()
+    has_zh = or_(_has_subtitle_lang("zh"), _has_embedded_lang("zh"))
+    with ctx.SessionLocal() as session:
+        total = session.execute(select(func.count()).select_from(Video)).scalar_one()
+        has_subtitle = session.execute(
+            select(func.count()).select_from(Video).where(has_zh)
+        ).scalar_one()
+        embedded = session.execute(
+            select(func.count()).select_from(Video).where(_has_embedded_lang("zh"))
+        ).scalar_one()
+        scanned = session.execute(
+            select(func.count()).select_from(Video).where(Video.status == "scanned")
+        ).scalar_one()
+        needs_attention = session.execute(
+            select(func.count()).select_from(Video).where(Video.status.in_(("needs_attention", "failed")))
+        ).scalar_one()
+    missing = total - has_subtitle
+    return {
+        "total": total,
+        "has_subtitle": has_subtitle,
+        "needs_attention": needs_attention,
+        "embedded": embedded,
+        "scanned": scanned,
+        "missing_zh": missing,
+        "coverage": round(has_subtitle / total * 100) if total else 0,
+    }
+
+
+@router.get("/options")
+def video_options() -> dict:
+    """轻量视频选项列表（供下拉框使用，不查询字幕明细）。"""
+    ctx = _ctx()
+    with ctx.SessionLocal() as session:
+        rows = session.execute(
+            select(Video.id, Video.title, Video.path, Video.episode).order_by(Video.id)
+        ).all()
+    return {
+        "items": [
+            {"id": r.id, "title": r.title, "path": r.path, "episode": r.episode}
+            for r in rows
+        ]
+    }
+
+
 @router.get("")
 def list_videos(
     library_id: int | None = None,
@@ -72,17 +119,16 @@ def list_videos(
     q: str | None = None,
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=200),
-    limit: int | None = Query(default=None, ge=1, le=1000),
 ) -> dict:
     """返回分页视频列表。
 
     - q：对标题和路径做模糊匹配（大小写不敏感）。
-    - page / page_size：分页参数；limit 为旧参数，传入时按 limit 作为每页条数。
+    - page / page_size：分页参数。
     - total：符合筛选条件的记录总数（非当页条数）。
     """
     ctx = _ctx()
     keyword = (q or "").strip()
-    size = limit or page_size
+    size = page_size
     conditions = []
     if library_id:
         conditions.append(Video.library_id == library_id)

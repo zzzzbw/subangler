@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { api } from '../api'
-import type { Candidate, Video } from '../types'
+import type { Candidate } from '../types'
 import { Badge, Card, Empty, ErrorBox, Spinner, langLabel, useToasts } from '../components/ui'
 
 type ToastPush = ReturnType<typeof useToasts>['push']
+type VideoOption = { id: number; title: string | null; path: string; episode: number | null }
 
 const PAGE_SIZES = [10, 20, 50, 100]
 
@@ -18,7 +19,7 @@ export default function Candidates({ push }: { push: ToastPush }) {
   const pageSize = PAGE_SIZES.includes(Number(params.get('size'))) ? Number(params.get('size')) : 20
 
   const [candidates, setCandidates] = useState<Candidate[] | null>(null)
-  const [videos, setVideos] = useState<Video[]>([])
+  const [videos, setVideos] = useState<VideoOption[]>([])
   const [total, setTotal] = useState(0)
   const [groups, setGroups] = useState(0)
   const [pages, setPages] = useState(0)
@@ -62,7 +63,7 @@ export default function Candidates({ push }: { push: ToastPush }) {
       if (qParam) query.set('q', qParam)
       const [cRes, vRes] = await Promise.all([
         api.get<{ items: Candidate[]; total: number; groups: number; pages: number }>(`/api/candidates?${query}`),
-        api.get<{ items: Video[] }>('/api/videos?limit=1000'),
+        api.get<{ items: VideoOption[] }>('/api/videos/options'),
       ])
       setCandidates(cRes.items)
       setTotal(cRes.total); setGroups(cRes.groups); setPages(cRes.pages)

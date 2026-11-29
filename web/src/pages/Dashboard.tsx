@@ -2,12 +2,17 @@ import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api } from '../api'
 import type { Video, ProviderItem, HealthReport } from '../types'
-import { Badge, Card, Dot, Empty, ErrorBox, Spinner, hasLanguage, humanizeReason, usePolling, useToasts } from '../components/ui'
+import { Badge, Card, Dot, Empty, ErrorBox, Spinner, humanizeReason, usePolling, useToasts } from '../components/ui'
 
 type ToastPush = ReturnType<typeof useToasts>['push']
+type VideoStats = {
+  total: number; has_subtitle: number; needs_attention: number; embedded: number;
+  scanned: number; missing_zh: number; coverage: number
+}
 
 export default function Dashboard({ push }: { push: ToastPush }) {
-  const [videos, setVideos] = useState<Video[] | null>(null)
+  const [stats, setStats] = useState<VideoStats | null>(null)
+  const [videos, setVideos] = useState<Video[]>([])
   const [providers, setProviders] = useState<ProviderItem[]>([])
   const [health, setHealth] = useState<HealthReport | null>(null)
   const [error, setError] = useState('')
@@ -15,11 +20,13 @@ export default function Dashboard({ push }: { push: ToastPush }) {
 
   const load = useCallback(async () => {
     try {
-      const [vRes, pRes, hRes] = await Promise.all([
-        api.get<{ items: Video[] }>('/api/videos?limit=1000'),
+      const [sRes, vRes, pRes, hRes] = await Promise.all([
+        api.get<VideoStats>('/api/videos/stats'),
+        api.get<{ items: Video[] }>('/api/videos?status=needs_attention&page_size=6'),
         api.get<{ items: ProviderItem[] }>('/api/providers'),
         api.get<HealthReport>('/api/health'),
       ])
+      setStats(sRes)
       setVideos(vRes.items)
       setProviders(pRes.items)
       setHealth(hRes)
@@ -30,14 +37,13 @@ export default function Dashboard({ push }: { push: ToastPush }) {
   useEffect(() => { load() }, [load])
   usePolling(load, 15000)
 
-  if (videos === null) return error ? <ErrorBox message={error} onRetry={load} /> : <Spinner />
+  if (stats === null) return error ? <ErrorBox message={error} onRetry={load} /> : <Spinner />
 
-  // 系统固定为单中文：外挂字幕文件或内嵌字幕轨任一命中即视为已有中文字幕。
-  const missingZh = videos.filter((v) => !hasLanguage(v, 'zh'))
+  const hasSub = stats.has_subtitle
+  const missingZh = stats.missing_zh
+  const coverage = stats.coverage
   // 字幕异常 = 自动下载彻底失败的剧集（needs_attention / failed），由下载任务回写状态。
-  const abnormal = videos.filter((v) => v.status === 'needs_attention' || v.status === 'failed')
-  const hasSub = videos.filter((v) => hasLanguage(v, 'zh'))
-  const coverage = videos.length ? Math.round((hasSub.length / videos.length) * 100) : 0
+  const abnormal = videos
   const enabledProviders = providers.filter((p) => p.enabled)
   const brokenProviders = providers.filter((p) => p.state === 'BROKEN' || p.state === 'THROTTLED')
 
@@ -68,8 +74,8 @@ export default function Dashboard({ push }: { push: ToastPush }) {
       </div>
 
       <div className="stat-grid">
-        <StatCard label="视频总数" value={videos.length} tone="accent" sub={`${hasSub.length} 集已有中文字幕`} />
-        <StatCard label="缺失中文字幕" value={missingZh.length} tone={missingZh.length ? 'warn' : 'ok'} sub="无中文外挂或内嵌字幕" to="/videos?status=missing_zh" />
+        <StatCard label="视频总数" value={stats.total} tone="accent" sub={`${hasSub} 集已有中文字幕`} />
+        <StatCard label="缺失中文字幕" value={missingZh} tone={missingZh ? 'warn' : 'ok'} sub="无中文外挂或内嵌字幕" to="/videos?status=missing_zh" />
         <StatCard label="覆盖率" value={`${coverage}%`} tone={coverage >= 80 ? 'ok' : 'warn'} sub="有中文字幕的剧集占比" />
         <StatCard label="可用字幕源" value={`${enabledProviders.length}/${providers.length}`} tone={enabledProviders.length ? 'ok' : 'error'} sub={`${brokenProviders.length} 个异常`} to="/providers" />
       </div>

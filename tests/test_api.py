@@ -342,6 +342,39 @@ def test_delete_library_cascades_dependents(client):
         assert s.execute(select(DecisionLog)).scalars().all() == []
 
 
+def test_video_stats_and_options_not_truncated(client):
+    """总览统计与下拉选项查询全库，不受旧的 1000 条截断影响。"""
+    from sqlalchemy import create_engine, select
+    from sqlalchemy.orm import sessionmaker
+
+    from subangler.config import get_config_store
+    from subangler.core.models import MediaLibrary, Video
+
+    client.post("/api/auth/login", json={"username": "admin", "password": "test-password-123"})
+    engine = create_engine(f"sqlite:///{get_config_store().db_path}")
+    Session = sessionmaker(bind=engine)
+    with Session() as s:
+        lib = s.execute(select(MediaLibrary)).scalars().first()
+        if not lib:
+            lib = MediaLibrary(root_path="/media/bulk", name="批量库", scan_cron="0 3 * * *", scan_depth=3, enabled=True)
+            s.add(lib)
+            s.flush()
+        s.add_all([
+            Video(library_id=lib.id, path=f"/media/bulk/{i}.mkv", title=f"B{i}", status="scanned")
+            for i in range(1001)
+        ])
+        s.commit()
+    engine.dispose()
+
+    stats = client.get("/api/videos/stats")
+    assert stats.status_code == 200
+    body = stats.json()
+    assert body["total"] == 1001
+    assert body["missing_zh"] == 1001
+    assert body["coverage"] == 0
+    assert len(client.get("/api/videos/options").json()["items"]) == 1001
+
+
 @pytest.fixture
 def client():
     with TestClient(app) as c:

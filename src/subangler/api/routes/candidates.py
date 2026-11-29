@@ -53,18 +53,16 @@ def list_candidates(
     q: str | None = None,
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=200),
-    limit: int | None = Query(default=None, ge=1, le=1000),
 ) -> dict:
     """候选列表：支持模糊搜索与按「视频+语言」分组分页。
 
     - q：对剧名、路径、发布名、external_id、来源做大小写不敏感匹配。
     - 分页按 (video_id, language) 分组，保证同一视频的候选不会被拆到两页。
     - total 为符合筛选的候选条数，groups 为分组数，pages 按分组数计算。
-    - limit 为旧参数，传入时按每页分组数使用。
     """
     ctx = _ctx()
     keyword = (q or "").strip()
-    size = limit or page_size
+    size = page_size
     conditions = []
     if video_id:
         conditions.append(CandidateRow.video_id == video_id)
