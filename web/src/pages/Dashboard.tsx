@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api } from '../api'
 import type { Video, ProviderItem, HealthReport } from '../types'
-import { Badge, Card, Dot, Empty, ErrorBox, Spinner, humanizeReason, usePolling, useToasts } from '../components/ui'
+import { Badge, Card, Dot, Empty, ErrorBox, Spinner, baseName, humanizeReason, usePolling, useToasts } from '../components/ui'
 
 type ToastPush = ReturnType<typeof useToasts>['push']
 type VideoStats = {
@@ -110,8 +110,8 @@ export default function Dashboard({ push }: { push: ToastPush }) {
           <div className="video-mini-list">
             {abnormal.slice(0, 6).map((v) => (
               <Link key={v.id} to={`/videos?video=${v.id}`} className="video-mini">
-                <div className="video-mini-title">{v.title || shortName(v.path)} {v.season && <Badge tone="muted">S{v.season}{v.episode ? `E${v.episode}` : ''}</Badge>}</div>
-                <div className="video-mini-sub">{shortName(v.path)}</div>
+                <div className="video-mini-title">{v.title || baseName(v.path)} {v.season && <Badge tone="muted">S{v.season}{v.episode ? `E${v.episode}` : ''}</Badge>}</div>
+                <div className="video-mini-sub">{baseName(v.path)}</div>
               </Link>
             ))}
           </div>
@@ -134,7 +134,3 @@ function StatCard({ label, value, sub, tone, to }: {
   return to ? <Link className="stat-card link-card" to={to}>{inner}</Link> : <div className="stat-card">{inner}</div>
 }
 
-function shortName(path: string): string {
-  const parts = path.replace(/\\/g, '/').split('/')
-  return parts[parts.length - 1] || path
-}

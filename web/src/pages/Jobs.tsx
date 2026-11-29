@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { api } from '../api'
 import type { Job, Decision } from '../types'
-import { Badge, Card, Empty, ErrorBox, Spinner, humanizeReason, langLabel, stateTone, timeAgo, useToasts } from '../components/ui'
+import { Badge, Card, Empty, ErrorBox, Spinner, baseName, humanizeReason, langLabel, stateTone, timeAgo, useToasts } from '../components/ui'
 
 type ToastPush = ReturnType<typeof useToasts>['push']
 const MAX_DECISIONS = 200
@@ -452,7 +452,7 @@ function downloadTone(status?: string): string {
 // 兼容 Windows 反斜杠与 POSIX 斜杠路径。
 function splitPath(path: string): { name: string; dir: string } {
   const i = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'))
-  return i >= 0 ? { name: path.slice(i + 1), dir: path.slice(0, i) } : { name: path, dir: '' }
+  return i >= 0 ? { name: baseName(path), dir: path.slice(0, i) } : { name: baseName(path), dir: '' }
 }
 
 function stepLabel(step: string): string {

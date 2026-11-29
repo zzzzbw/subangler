@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { api } from '../api'
 import type { Candidate } from '../types'
-import { Badge, Card, Empty, ErrorBox, Spinner, langLabel, useToasts } from '../components/ui'
+import { Badge, Card, Empty, ErrorBox, Spinner, baseName, langLabel, useToasts } from '../components/ui'
 
 type ToastPush = ReturnType<typeof useToasts>['push']
 type VideoOption = { id: number; title: string | null; path: string; episode: number | null }
@@ -108,7 +108,7 @@ export default function Candidates({ push }: { push: ToastPush }) {
     form.append('file', file)
     try {
       const r = await api.upload<{ path: string }>('/api/candidates/upload-install', form)
-      push(`本地字幕已安装：${r.path.split(/[\\/]/).pop()}`); load()
+      push(`本地字幕已安装：${baseName(r.path)}`); load()
     } catch (e) { push((e as Error).message, 'error') }
   }
 
@@ -136,7 +136,7 @@ export default function Candidates({ push }: { push: ToastPush }) {
         <div className="head-actions">
           <select className="select" value={uploadVideo || ''} onChange={(e) => setUploadVideo(Number(e.target.value) || null)}>
             <option value="">选择剧集以上传</option>
-            {videos.map((v) => <option key={v.id} value={v.id}>{v.title || v.path.split(/[\\/]/).pop()} {v.episode ? `E${v.episode}` : ''}</option>)}
+            {videos.map((v) => <option key={v.id} value={v.id}>{v.title || baseName(v.path)} {v.episode ? `E${v.episode}` : ''}</option>)}
           </select>
           <input ref={uploadRef} type="file" accept=".srt,.ass,.ssa,.vtt,.sub" hidden
             onChange={(e) => { const f = e.target.files?.[0]; if (f) onUploadFile(f); e.target.value = '' }} />
@@ -151,7 +151,7 @@ export default function Candidates({ push }: { push: ToastPush }) {
         <div className="filter-bar">
           <select className="select" value={videoFilter} onChange={(e) => updateParam('video', e.target.value)}>
             <option value="">全部剧集</option>
-            {videos.map((v) => <option key={v.id} value={v.id}>{v.title || v.path.split(/[\\/]/).pop()} {v.episode ? `E${v.episode}` : ''}</option>)}
+            {videos.map((v) => <option key={v.id} value={v.id}>{v.title || baseName(v.path)} {v.episode ? `E${v.episode}` : ''}</option>)}
           </select>
           <input className="search-input" type="search" placeholder="搜索剧名、发布名或来源…" value={searchInput}
             onChange={(e) => setSearchInput(e.target.value)} />
@@ -166,7 +166,7 @@ export default function Candidates({ push }: { push: ToastPush }) {
               return (
                 <div key={g.key} className="candidate-group">
                   <div className="candidate-group-head">
-                    <strong>{v?.title || (v ? v.path.split(/[\\/]/).pop() : `视频 #${g.videoId}`)} {v?.episode ? `· E${v.episode}` : ''}</strong>
+                    <strong>{v?.title || (v ? baseName(v.path) : `视频 #${g.videoId}`)} {v?.episode ? `· E${v.episode}` : ''}</strong>
                     <Badge tone="accent">{langLabel(g.lang)}</Badge>
                     <span className="muted">{g.items.length} 个候选</span>
                   </div>

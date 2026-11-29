@@ -114,6 +114,13 @@ export function langLabel(code: string): string {
   return map[code] || code
 }
 
+/** 取路径中的文件名，兼容 Windows 反斜杠与 POSIX 斜杠。 */
+export function baseName(path: string): string {
+  if (!path) return ''
+  const parts = path.replace(/\\/g, '/').split('/')
+  return parts[parts.length - 1] || path
+}
+
 export function stateTone(state: string): string {
   if (state === 'SUCCESS' || state === 'ok') return 'ok'
   if (state === 'PARTIAL' || state === 'warn' || state === 'RUNNING') return 'warn'

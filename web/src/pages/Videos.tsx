@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSearchParams, useNavigate } from 'react-router-dom'
 import { api } from '../api'
 import type { Video, Library } from '../types'
-import { Badge, Card, Empty, ErrorBox, Spinner, hasLanguage, langLabel, langMatches, useToasts } from '../components/ui'
+import { Badge, Card, Empty, ErrorBox, Spinner, baseName, hasLanguage, langLabel, langMatches, useToasts } from '../components/ui'
 
 type ToastPush = ReturnType<typeof useToasts>['push']
 
@@ -216,8 +216,8 @@ function VideoRow({ video, langs, selected, focused, onToggle, push, onChanged }
     <div id={`video-${video.id}`} className={`video-row ${focused ? 'focused' : ''}`}>
       <span className="col-check"><input type="checkbox" checked={selected} onChange={onToggle} /></span>
       <span className="col-title">
-        <span className="video-title-main">{video.title || fileName(video.path)} {video.episode ? `· E${video.episode}` : ''}</span>
-        <span className="video-path">{fileName(video.path)}</span>
+        <span className="video-title-main">{video.title || baseName(video.path)} {video.episode ? `· E${video.episode}` : ''}</span>
+        <span className="video-path">{baseName(video.path)}</span>
       </span>
       <span className="col-status"><Badge tone={statusTone}>{statusLabel(video.status)}</Badge></span>
       <span className="col-langs">
@@ -250,8 +250,4 @@ function statusLabel(s: string): string {
     failed: '字幕异常', skipped: '已跳过', scanned: '已扫描',
   }
   return map[s] || s
-}
-function fileName(path: string): string {
-  const parts = path.replace(/\\/g, '/').split('/')
-  return parts[parts.length - 1] || path
 }
