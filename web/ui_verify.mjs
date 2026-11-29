@@ -137,7 +137,10 @@ try {
   await shot('09-library-added')
 
   console.log('\n=== 4. 触发扫描任务 ===')
-  await page.locator('button:has-text("立即扫描")').first().click()
+  // 只扫描本次创建的 UI验证库（小验证目录）；不要点 first() 扫到用户的大库，
+  // 否则会在队列里堆积耗时数十分钟的全库扫描任务，阻塞后续下载。
+  const uiLibCard = page.locator('.lib-list .card').filter({ hasText: 'UI验证库' }).first()
+  await uiLibCard.locator('button:has-text("立即扫描")').click()
   await page.waitForTimeout(1500)
   check('扫描后跳转到任务中心', page.url().includes('/jobs?job='), page.url())
   await page.waitForTimeout(2500)
