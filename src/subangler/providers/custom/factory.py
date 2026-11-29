@@ -14,6 +14,16 @@ from .zimuku import ZimukuProvider
 CUSTOM_PROVIDER_NAMES = ("assrt", "subdl", "zimuku")
 
 
+def _request_timeout(store: ConfigStore) -> float:
+    """从配置读取请求超时；非法值或 <= 0 回落到 20 秒。"""
+    try:
+        raw = store.get("providers.timeout_seconds")
+        value = float(raw) if raw not in (None, "") else 20.0
+    except (TypeError, ValueError):
+        return 20.0
+    return value if value > 0 else 20.0
+
+
 def build_custom_provider(
     name: str,
     store: ConfigStore,
@@ -23,6 +33,7 @@ def build_custom_provider(
     name = name.lower()
     rate_limits = dict(store.get("providers.rate_limit") or {})
     endpoints = dict(store.get("providers.endpoints") or {})
+    timeout = _request_timeout(store)
 
     if name == "assrt":
         token = store.get_secret("credentials.assrt_token")
@@ -33,6 +44,7 @@ def build_custom_provider(
             base_url=endpoints.get("assrt") or str(store.get("providers.assrt_base_url")),
             quota=quota,
             rate_limit=rate_limit_for(rate_limits, "assrt"),
+            timeout=timeout,
         )
 
     if name == "subdl":
@@ -43,6 +55,7 @@ def build_custom_provider(
             api_key=key,
             base_url=endpoints.get("subdl") or str(store.get("providers.subdl_base_url")),
             quota=quota,
+            timeout=timeout,
         )
 
     if name == "zimuku":
@@ -51,6 +64,7 @@ def build_custom_provider(
             cookies=store.get_secret("credentials.zimuku_cookies"),
             flaresolverr_url=str(store.get("providers.flaresolverr_url") or ""),
             quota=quota,
+            timeout=timeout,
         )
     return None
 

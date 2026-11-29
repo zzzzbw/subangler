@@ -38,6 +38,8 @@ def test_default_values(store):
     for retired in (
         "general.languages", "general.chinese_only", "output.merge_bilingual",
         "providers.language_order",
+        "general.search_mode", "general.download_concurrency",
+        "security.allow_registration", "notify.webhook_url", "output.naming",
     ):
         with pytest.raises(ConfigError):
             store.get(retired)
@@ -76,6 +78,29 @@ def test_language_order_row_removed_on_upgrade(tmp_path):
     with sqlite3.connect(db) as conn:
         count = conn.execute(
             "SELECT COUNT(*) FROM app_config WHERE key = 'providers.language_order'"
+        ).fetchone()[0]
+    assert count == 0
+
+
+def test_unused_config_rows_removed_on_upgrade(tmp_path):
+    """旧库里无对应功能的配置项会在启动时清除。"""
+    db = tmp_path / "legacy.db"
+    secret = tmp_path / "secret.key"
+    ConfigStore(db_path=db, secret_path=secret)
+    keys = (
+        "general.search_mode", "general.download_concurrency",
+        "security.allow_registration", "notify.webhook_url", "output.naming",
+    )
+    with sqlite3.connect(db) as conn:
+        for key in keys:
+            conn.execute(
+                "INSERT INTO app_config (key, value_json, value_type, sensitive) VALUES (?, ?, ?, ?)",
+                (key, '"legacy"', "str", 0),
+            )
+    ConfigStore(db_path=db, secret_path=secret)
+    with sqlite3.connect(db) as conn:
+        count = conn.execute(
+            f"SELECT COUNT(*) FROM app_config WHERE key IN ({','.join('?' for _ in keys)})", keys
         ).fetchone()[0]
     assert count == 0
 

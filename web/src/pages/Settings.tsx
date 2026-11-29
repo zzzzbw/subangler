@@ -12,7 +12,6 @@ const GROUPS: Group[] = [
   { key: 'credentials', label: '凭证', icon: '🔑', match: (k) => k.startsWith('credentials.') },
   { key: 'output', label: '落盘', icon: '▣', match: (k) => k.startsWith('output.') },
   { key: 'security', label: '安全', icon: '🛡', match: (k) => k.startsWith('security.') },
-  { key: 'notify', label: '通知', icon: '🔔', match: (k) => k.startsWith('notify.') },
 ]
 
 export default function Settings({ push }: { push: ToastPush }) {

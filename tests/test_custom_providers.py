@@ -63,6 +63,24 @@ def test_assrt_factory_rate_limit_semantics(tmp_path):
     assert build_custom_provider("assrt", store, quota).rate_limit == 8
 
 
+def test_factory_uses_configured_timeout(tmp_path):
+    """providers.timeout_seconds 由工厂统一下发到各个自建源。"""
+    from subangler.config import ConfigStore
+    from subangler.core.quota import QuotaManager
+    from subangler.providers.custom.factory import build_custom_provider
+
+    store = ConfigStore(db_path=tmp_path / "app.db", secret_path=tmp_path / "secret.key")
+    store.set("credentials.assrt_token", "token-12345")
+    store.set("credentials.subdl_api_key", "key-12345")
+    store.set("providers.timeout_seconds", 5)
+    quota = QuotaManager(str(tmp_path / "app.db"))
+
+    for name in ("assrt", "subdl", "zimuku"):
+        provider = build_custom_provider(name, store, quota)
+        assert provider is not None
+        assert provider._client.timeout.connect == 5.0
+
+
 def test_assrt_search_and_language_filter():
     data = json.loads(fixture("assrt_search.json"))
 

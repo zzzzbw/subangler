@@ -1,4 +1,4 @@
-"""CLI 入口（M0 仅 serve 与 doctor，M1 接入下载命令）。"""
+"""CLI 入口：serve 启动 Web 服务，doctor 运行环境自检。"""
 
 from __future__ import annotations
 
@@ -20,7 +20,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "serve":
         import uvicorn
 
-        uvicorn.run("subangler.main:app", host=args.host, port=args.port, log_level="info")
+        from .config import current_log_level
+
+        uvicorn.run("subangler.main:app", host=args.host, port=args.port, log_level=current_log_level())
         return 0
 
     if args.command == "doctor":

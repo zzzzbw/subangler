@@ -26,7 +26,7 @@ from .api.routes import libraries as libraries_routes
 from .api.routes import providers as providers_routes
 from .api.routes import videos as videos_routes
 from .auth import init_auth_from_config
-from .config import get_config_store
+from .config import current_log_level, get_config_store
 from .worker.runner import WorkerRunner
 from .worker.scheduler import ScanScheduler
 from .worker.tasks import TaskContext
@@ -120,7 +120,7 @@ def main() -> None:
 
     host = os.environ.get("SUBANGLER_HOST", "0.0.0.0")
     port = int(os.environ.get("SUBANGLER_PORT", "8765"))
-    uvicorn.run("subangler.main:app", host=host, port=port, log_level="info")
+    uvicorn.run("subangler.main:app", host=host, port=port, log_level=current_log_level())
 
 
 if __name__ == "__main__":

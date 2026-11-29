@@ -149,11 +149,21 @@ def rate_limit_for(limits: dict | None, provider: str) -> int:
     return max(0, int(DEFAULT_RATE_LIMITS.get(key, 0)))
 
 
+_VALID_LOG_LEVELS = {"critical", "error", "warning", "info", "debug", "trace"}
+
+
+def current_log_level() -> str:
+    """读取配置中的日志级别；非法值或配置异常时回落到 info。"""
+    try:
+        level = str(get_config_store().get("general.log_level") or "info").lower()
+    except Exception:  # noqa: BLE001 - 启动引导阶段配置可能尚未就绪
+        return "info"
+    return level if level in _VALID_LOG_LEVELS else "info"
+
+
 # 默认配置注册表：所有页面可配置项都在这里声明
 DEFAULTS: dict[str, ConfigEntry] = {
     # 系统固定为单中文：不再提供「默认下载语言」「仅用中文」等语言选择项。
-    "general.download_concurrency": ConfigEntry("general.download_concurrency", "int", False, 2, "并发下载数"),
-    "general.search_mode": ConfigEntry("general.search_mode", "str", False, "parallel", "并行/串行搜索"),
     "general.log_level": ConfigEntry("general.log_level", "str", False, "INFO", "日志级别"),
     # 媒体库的扫描配置已迁移到每个媒体库自身（media_library 表），不再作为全局项。
     "providers.enabled": ConfigEntry("providers.enabled", "json", False, ["opensubtitlescom", "subdl", "assrt"], "启用的字幕源"),
@@ -173,13 +183,10 @@ DEFAULTS: dict[str, ConfigEntry] = {
     "providers.subdl_base_url": ConfigEntry("providers.subdl_base_url", "str", False, "https://api.subdl.com", "SubDL API 地址"),
     "providers.zimuku_base_url": ConfigEntry("providers.zimuku_base_url", "str", False, "https://zimuku.org", "Zimuku 站点地址（域名漂移时可改）"),
     "providers.flaresolverr_url": ConfigEntry("providers.flaresolverr_url", "str", False, "", "FlareSolverr 地址（可选，应对 JS 挑战）"),
-    "output.naming": ConfigEntry("output.naming", "str", False, "{video}.{lang}.{ext}", "字幕命名规则"),
     "output.skip_existing": ConfigEntry("output.skip_existing", "bool", False, True, "已有字幕则跳过"),
     "security.session_hours": ConfigEntry("security.session_hours", "int", False, 168, "会话有效期（小时）"),
-    "security.allow_registration": ConfigEntry("security.allow_registration", "bool", False, False, "允许注册"),
     "security.admin_username": ConfigEntry("security.admin_username", "str", False, "admin", "管理员用户名（首次引导）"),
     "security.admin_password": ConfigEntry("security.admin_password", "str", True, "", "管理员密码（首次引导，加密存储）"),
-    "notify.webhook_url": ConfigEntry("notify.webhook_url", "str", True, "", "通知 Webhook"),
 }
 
 
@@ -250,6 +257,11 @@ class ConfigStore:
         "general.chinese_only",
         "output.merge_bilingual",
         "providers.language_order",  # 旧语言路由已被 enabled + priority 取代
+        "general.search_mode",
+        "general.download_concurrency",
+        "security.allow_registration",
+        "notify.webhook_url",
+        "output.naming",
     )
 
     def _bootstrap_defaults(self) -> None:
