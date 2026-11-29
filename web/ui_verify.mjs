@@ -141,10 +141,12 @@ try {
   await page.waitForTimeout(600)
   await shot('12-providers-toggle')
 
-  console.log('\n=== 7. 设置页改配置 + 语言分组 ===')
+  console.log('\n=== 7. 设置页改配置 ===')
   await page.locator('.nav-item:has-text("设置")').click()
   await page.waitForTimeout(700)
-  // 通用分组里改一个 int 配置（token_bucket 之类），找一个 number input
+  // 通用分组只剩字符串配置；int 配置（最低接受评分/请求超时）在字幕源分组
+  await page.locator('.settings-nav button:has-text("字幕源")').click()
+  await page.waitForTimeout(300)
   const numInputs = page.locator('.config-input[type="number"]')
   const nCount = await numInputs.count()
   if (nCount > 0) {
