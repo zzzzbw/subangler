@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api } from '../api'
 import type { ProviderItem } from '../types'
-import { Badge, Card, Dot, Empty, ErrorBox, Spinner, type ToastPush } from '../components/ui'
+import { Badge, Card, Dot, Empty, ErrorBox, Spinner, langLabel, type ToastPush } from '../components/ui'
 
 type CredField = ProviderItem['credential_fields'][number]
 
@@ -277,7 +277,7 @@ export default function Providers({ push }: { push: ToastPush }) {
                       <span className="provider-state">{stateLabel(p.state)}</span>
                     </div>
                     <div className="provider-meta">
-                      <span>语言: {p.languages.map(langLabel).join(' / ')}</span>
+                      <span>语言: {p.languages.map((l) => langLabel(l, true)).join(' / ')}</span>
                       <span>{p.credential_configured === null ? '无需凭证' : p.credential_configured ? '凭证已配置' : '凭证未配置'}</span>
                       {p.fail_count > 0 && <span className="warn-text">失败 {p.fail_count} 次</span>}
                       {p.cooldown_until && <span className="warn-text">冷却至 {formatTime(p.cooldown_until)}</span>}
@@ -362,8 +362,4 @@ function stateLabel(s: string): string {
 }
 function formatTime(iso: string): string {
   try { return new Date(iso).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) } catch { return iso }
-}
-function langLabel(code: string): string {
-  const map: Record<string, string> = { zh: '中', en: '英', zho: '中', eng: '英', ja: '日', ko: '韩' }
-  return map[code] || code
 }

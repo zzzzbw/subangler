@@ -108,12 +108,20 @@ export function hasLanguage(video: Video, lang: string): boolean {
   return embedded.some((e) => langMatches(e, lang))
 }
 
-export function langLabel(code: string): string {
-  const map: Record<string, string> = {
-    zh: '简体中文', zho: '简体中文', 'zh-CN': '简体中文',
-    en: '英文', eng: '英文',
-    yue: '粤语', zh_Hant: '繁体中文', jpn: '日语', kor: '韩语',
-  }
+const LANG_LONG: Record<string, string> = {
+  zh: '简体中文', zho: '简体中文', 'zh-CN': '简体中文',
+  en: '英文', eng: '英文',
+  yue: '粤语', zh_Hant: '繁体中文', jpn: '日语', kor: '韩语',
+}
+const LANG_SHORT: Record<string, string> = {
+  zh: '中', zho: '中', 'zh-CN': '中',
+  en: '英', eng: '英',
+  yue: '粤', zh_Hant: '繁', jpn: '日', ja: '日', kor: '韩', ko: '韩',
+}
+
+/** 语言代码转中文名；short=true 返回单字简称（字幕源卡片用）。 */
+export function langLabel(code: string, short = false): string {
+  const map = short ? LANG_SHORT : LANG_LONG
   return map[code] || code
 }
 
