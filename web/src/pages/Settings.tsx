@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { api } from '../api'
 import type { ConfigItem, ConfigAuditItem, HealthReport } from '../types'
 import { Badge, Card, Dot, Empty, ErrorBox, PageHead, Spinner, type ToastPush } from '../components/ui'
+import { useRevealSecret } from '../hooks/useRevealSecret'
 
 type Group = { key: string; label: string; icon: string; match: (k: string) => boolean }
 const GROUPS: Group[] = [
@@ -18,8 +19,7 @@ export default function Settings({ push }: { push: ToastPush }) {
   const [error, setError] = useState('')
   const [activeGroup, setActiveGroup] = useState('general')
   const [draft, setDraft] = useState<Record<string, unknown>>({})
-  const [revealed, setRevealed] = useState<Set<string>>(new Set())
-  const [revealedValues, setRevealedValues] = useState<Record<string, string>>({})
+  const { isRevealed, revealValue, toggleReveal, clearReveal, resetReveal } = useRevealSecret()
   const [saving, setSaving] = useState(false)
   const [audit, setAudit] = useState<ConfigAuditItem[]>([])
   const [health, setHealth] = useState<HealthReport | null>(null)
@@ -31,7 +31,7 @@ export default function Settings({ push }: { push: ToastPush }) {
       setItems(r.items); setVersion(r.version)
       const d: Record<string, unknown> = {}
       r.items.forEach((i) => { d[i.key] = i.value })
-      setDraft(d); setRevealed(new Set()); setRevealedValues({}); setError('')
+      setDraft(d); resetReveal(); setError('')
     } catch (e) { setError((e as Error).message) }
   }, [])
   useEffect(() => { load() }, [load])
@@ -50,29 +50,7 @@ export default function Settings({ push }: { push: ToastPush }) {
   function setField(key: string, value: unknown) {
     setDraft((d) => ({ ...d, [key]: value }))
     // 用户重新输入后，以草稿为准，不再用按需取回的明文覆盖。
-    if (revealedValues[key] !== undefined) {
-      setRevealedValues((prev) => { const next = { ...prev }; delete next[key]; return next })
-    }
-  }
-
-  async function toggleReveal(item: ConfigItem) {
-    if (revealed.has(item.key)) {
-      setRevealed((s) => { const n = new Set(s); n.delete(item.key); return n })
-      setRevealedValues((prev) => { const next = { ...prev }; delete next[item.key]; return next })
-      return
-    }
-    const current = String(draft[item.key] ?? '')
-    // 草稿里已经是用户新填的明文（不含掩码），直接切换显示，不必取库里的旧值。
-    if (current && !current.includes('****')) {
-      setRevealedValues((prev) => ({ ...prev, [item.key]: current }))
-      setRevealed((s) => new Set(s).add(item.key))
-      return
-    }
-    try {
-      const r = await api.post<{ value: string }>('/api/config/reveal', { key: item.key })
-      setRevealedValues((prev) => ({ ...prev, [item.key]: r.value || '' }))
-      setRevealed((s) => new Set(s).add(item.key))
-    } catch (e) { push((e as Error).message, 'error') }
+    clearReveal(key)
   }
 
   async function save() {
@@ -90,20 +68,13 @@ export default function Settings({ push }: { push: ToastPush }) {
   }
 
   async function testCredential(provider: string, key: string) {
-    let value = String(draft[key] || '')
-    // 已保存的敏感项在列表里只有掩码，测试前按需取回明文，避免拿 "gAA****pl" 去请求。
-    if (!value || value.includes('****')) {
-      try {
-        const r = await api.post<{ value: string }>('/api/config/reveal', { key })
-        value = r.value || ''
-      } catch { value = '' }
-    }
-    if (!value) { push('请先填写凭证', 'error'); return }
+    const draftValue = String(draft[key] || '')
+    // 掩码（已保存凭证）传空，让后端用库中凭证探测；明文草稿直接用。
+    const value = draftValue.includes('****') ? '' : draftValue
+    if (!value && !isRevealed(key)) { push('请先填写凭证', 'error'); return }
     setTestState((s) => ({ ...s, [key]: '测试中…' }))
-    const body: Record<string, string> = { provider }
-    if (provider === 'assrt') body.token = value; else body.api_key = value
     try {
-      const r = await api.post<{ ok: boolean; detail: string }>('/api/config/test-connection', body)
+      const r = await api.testCredential(provider, value)
       setTestState((s) => ({ ...s, [key]: r.ok ? '✓ 连接成功' : `✗ ${r.detail}` }))
       push(r.ok ? '连接成功' : `连接失败: ${r.detail}`, r.ok ? 'ok' : 'error')
     } catch (e) {
@@ -173,9 +144,9 @@ export default function Settings({ push }: { push: ToastPush }) {
               <div className="config-list">
                 {groupItems.map((item) => (
                   <ConfigField key={item.key} item={item} value={draft[item.key]}
-                    revealed={revealed.has(item.key)}
-                    revealedValue={revealedValues[item.key]}
-                    onReveal={() => toggleReveal(item)}
+                    revealed={isRevealed(item.key)}
+                    revealedValue={revealValue(item.key)}
+                    onReveal={() => toggleReveal(item.key, String(draft[item.key] ?? ''), (m) => push(m, 'error'))}
                     onChange={(v) => setField(item.key, v)}
                     testProvider={credentialTestMap[item.key]}
                     testState={testState[item.key]}

@@ -79,6 +79,18 @@ export const api = {
     request<T>(path, { method: 'PATCH', body: JSON.stringify(body) }),
   delete: <T>(path: string) => request<T>(path, { method: 'DELETE' }),
 
+  // 凭证连通性测试：assrt 用 token，其余源用 api_key。
+  // value 为空时不带凭证字段，让后端使用已保存的凭证探测。
+  testCredential: (provider: string, value: string) => {
+    const body: Record<string, string> = { provider }
+    if (value) {
+      if (provider === 'assrt') body.token = value; else body.api_key = value
+    }
+    return request<{ ok: boolean; detail: string }>('/api/config/test-connection', {
+      method: 'POST', body: JSON.stringify(body),
+    })
+  },
+
   // multipart 上传：不设置 Content-Type，由浏览器自动生成 boundary。
   upload: <T>(path: string, form: FormData) =>
     fetch(path, { method: 'POST', credentials: 'same-origin', body: form })

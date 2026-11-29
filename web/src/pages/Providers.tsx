@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { api } from '../api'
 import type { ProviderItem } from '../types'
 import { Badge, Card, Dot, Empty, ErrorBox, PageHead, Spinner, langLabel, type ToastPush } from '../components/ui'
+import { useRevealSecret } from '../hooks/useRevealSecret'
 
 type CredField = ProviderItem['credential_fields'][number]
 
@@ -21,7 +22,7 @@ export default function Providers({ push }: { push: ToastPush }) {
   const [quotaDetail, setQuotaDetail] = useState<Record<string, { remote: Record<string, unknown> }>>({})
   const [credOpen, setCredOpen] = useState<string | null>(null)
   const [credDraft, setCredDraft] = useState<Record<string, string>>({})
-  const [credRevealed, setCredRevealed] = useState<Record<string, string>>({})
+  const { isRevealed, revealValue, toggleReveal, clearReveal, resetReveal } = useRevealSecret()
   const [credSaving, setCredSaving] = useState(false)
   const [credTest, setCredTest] = useState<Record<string, string>>({})
   const [selectionMode, setSelectionMode] = useState('score')
@@ -127,35 +128,17 @@ export default function Providers({ push }: { push: ToastPush }) {
     const draft: Record<string, string> = {}
     for (const f of p.credential_fields) draft[f.key] = f.masked
     setCredDraft((prev) => ({ ...prev, ...draft }))
-    setCredRevealed({})
+    resetReveal()
   }
 
   function setField(key: string, value: string) {
     setCredDraft((prev) => ({ ...prev, [key]: value }))
     // 用户输入新值后，明文字段失效。
-    if (credRevealed[key] !== undefined) {
-      setCredRevealed((prev) => { const next = { ...prev }; delete next[key]; return next })
-    }
-  }
-
-  async function toggleReveal(f: CredField) {
-    if (credRevealed[f.key] !== undefined) {
-      setCredRevealed((prev) => { const next = { ...prev }; delete next[f.key]; return next })
-      return
-    }
-    const current = credDraft[f.key] || ''
-    if (current && !current.includes('****')) {
-      setCredRevealed((prev) => ({ ...prev, [f.key]: current }))
-      return
-    }
-    try {
-      const r = await api.post<{ value: string }>('/api/config/reveal', { key: f.key })
-      setCredRevealed((prev) => ({ ...prev, [f.key]: r.value || '' }))
-    } catch (e) { push((e as Error).message, 'error') }
+    clearReveal(key)
   }
 
   function fieldValue(f: CredField): string {
-    return credRevealed[f.key] ?? credDraft[f.key] ?? ''
+    return revealValue(f.key) ?? credDraft[f.key] ?? ''
   }
 
   async function saveCredentials(p: ProviderItem) {
@@ -171,7 +154,7 @@ export default function Providers({ push }: { push: ToastPush }) {
       await api.patch('/api/config', { values })
       push(`${p.display_name} 凭证已保存，即时生效`)
       // 清除旧草稿与明文，load() 会用最新掩码重新填充，改动标记随之复位。
-      setCredRevealed({})
+      resetReveal()
       setCredDraft((prev) => {
         const next = { ...prev }
         for (const f of p.credential_fields) delete next[f.key]
@@ -188,18 +171,14 @@ export default function Providers({ push }: { push: ToastPush }) {
     const typed = credDraft[f.key] ?? f.masked
     // 编辑过（输入新值或点过「显示」）用输入框明文；否则让后端用已保存凭证探测，
     // 避免掩码状态下误判为「未填写」，也避免明文传到前端。
-    const edited = typed !== f.masked || credRevealed[f.key] !== undefined
+    const edited = typed !== f.masked || isRevealed(f.key)
     if (edited && (!value || value.includes('****'))) { push('请先填写凭证', 'error'); return }
     if (!edited && !f.configured) { push('请先填写凭证', 'error'); return }
     const provider = f.test_provider
     if (!provider) { push('该凭证不支持单独探测，请保存后用「测试」按钮验证', 'error'); return }
     setCredTest((s) => ({ ...s, [f.key]: '测试中…' }))
-    const body: Record<string, string> = { provider }
-    if (edited) {
-      if (provider === 'assrt') body.token = value; else body.api_key = value
-    }
     try {
-      const r = await api.post<{ ok: boolean; detail: string }>('/api/config/test-connection', body)
+      const r = await api.testCredential(provider, edited ? value : '')
       setCredTest((s) => ({ ...s, [f.key]: r.ok ? '✓ 成功' : `✗ ${r.detail}` }))
       push(r.ok ? '连接成功' : `连接失败: ${r.detail}`, r.ok ? 'ok' : 'error')
     } catch (e) {
@@ -315,12 +294,13 @@ export default function Providers({ push }: { push: ToastPush }) {
                       <div key={f.key} className="credential-field">
                         <label>{f.label}</label>
                         <div className="credential-controls">
-                          <input className="config-input" type={credRevealed[f.key] !== undefined ? 'text' : 'password'}
+                          <input className="config-input" type={isRevealed(f.key) ? 'text' : 'password'}
                             value={fieldValue(f)} placeholder={f.configured ? '已配置（留空清除）' : '未设置'}
                             onChange={(e) => setField(f.key, e.target.value)} />
-                          <button className="btn btn-sm btn-ghost" onClick={() => toggleReveal(f)}
-                            title={credRevealed[f.key] !== undefined ? '隐藏' : '显示'}>
-                            {credRevealed[f.key] !== undefined ? '隐藏' : '显示'}
+                          <button className="btn btn-sm btn-ghost"
+                            onClick={() => toggleReveal(f.key, credDraft[f.key] ?? f.masked, (m) => push(m, 'error'))}
+                            title={isRevealed(f.key) ? '隐藏' : '显示'}>
+                            {isRevealed(f.key) ? '隐藏' : '显示'}
                           </button>
                           {f.test_provider && (
                             <button className="btn btn-sm" onClick={() => testCredential(f)}>{credTest[f.key] || '测试'}</button>
