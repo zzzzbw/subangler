@@ -119,9 +119,10 @@ class ProviderHealth(Base):
     __tablename__ = "provider_health"
 
     provider = Column(String(64), primary_key=True)
-    state = Column(String(16), nullable=False, default="OK")  # OK | THROTTLED（熔断冷却；BROKEN 为历史幻影值，从不写入）
+    state = Column(String(16), nullable=False, default="OK")  # OK | THROTTLED（熔断冷却）| WAITING（配额等待，仅自建源）
     fail_count = Column(Integer, nullable=False, default=0)
     cooldown_until = Column(DateTime, nullable=True)
+    wait_until = Column(DateTime, nullable=True)  # 配额等待恢复时间；仅自建源写入
     last_check = Column(DateTime, nullable=True)
     updated_at = Column(DateTime, nullable=False, server_default=func.now(), onupdate=func.now())
 
@@ -172,6 +173,13 @@ def ensure_schema(engine) -> None:
         if "language" not in log_columns:
             with engine.begin() as conn:
                 conn.execute(text("ALTER TABLE decision_log ADD COLUMN language VARCHAR(16)"))
+
+    # provider_health 补 wait_until 列：配额等待恢复时间（幂等）。
+    if "provider_health" in tables:
+        health_columns = {c["name"] for c in inspector.get_columns("provider_health")}
+        if "wait_until" not in health_columns:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE provider_health ADD COLUMN wait_until DATETIME"))
 
     # 历史数据：旧版把「内嵌字幕轨」也标成 has_subtitle，与外挂字幕语义混用。
     # 将「仅内嵌、无外挂字幕文件记录」的视频改为 embedded_subtitle；幂等，可每次启动执行。
