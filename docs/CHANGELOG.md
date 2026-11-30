@@ -11,6 +11,11 @@ P2 去重与清理（T16–T23）、P3 文档同步。
 - 新增配置键：`providers.quota_wait_enabled`（true）、`providers.quota_wait_max_seconds`（600）、`providers.quota_wait_max_retries`（2）。`providers.rate_limit` 兼容旧的整数写法，新增 `{count, window_seconds}` 对象写法（`0` 仍为不限速）。
 - 新增字幕源状态 `WAITING`、5 种决策日志步骤与任务页/详情页/总览页的中文展示；人工安装遇到等待中的源返回 409；「解除熔断」按钮同时解除配额等待。
 - 测试由 177 增至 226 个；Q12 同时修正布尔值 `rate_limit` 被 Pydantic 转成整数绕过校验的问题。
+- **Q14 复核修复**：`GET /api/providers` 的 `wait_until` / `cooldown_until` 输出带 `Z` 的 UTC 标记；字幕源页兼容解析旧格式，倒计时不再多算本地时区偏移（实测 UTC+8 从约 28860 秒恢复为 55–60 秒）。
+- **Q15 复核修复**：SubDL `x-ratelimit-reset` 同时支持纯秒数与 Unix 时间戳；上游给出超过 7 天的等待值时忽略并按窗口翻倍，避免源被锁死。
+- **Q16 复核修复**：`providers.rate_limit` 在 `ConfigStore.set` 入口统一校验（含设置页通用 JSON 写入），非法值抛 `ConfigError` / 返回 400，不再让下载与看板接口 500。
+- **Q17 语义确认**：`providers.quota_wait_enabled` 关闭后直接记限流（`throttled`），源不进入 `WAITING`、不写 `quota_wait` 日志；开关关闭前已进入等待的源仍等至到点自动恢复。
+- **Q18–Q19 复核修复**：决策日志落库保留等待秒数、触发方与换源链路，任务页显示「等待 X 配额恢复，约 N 秒」等详情；`quota_fallback` 仅在上一候选进入过下载时写入；审计面板补齐 4 个配额配置标签。测试增至 239 个。
 
 ## P0 · 安全与冒烟
 
