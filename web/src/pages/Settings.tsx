@@ -207,8 +207,11 @@ function ConfigField({ item, value, revealed, revealedValue, onReveal, onChange,
   onChange: (v: unknown) => void; testProvider?: string; testState?: string; onTest: () => void
   onTestFlare?: () => void
 }) {
-  const hideValue = item.sensitive && !revealed && item.masked
-  const shownValue = hideValue ? '****' : (item.sensitive && revealed ? (revealedValue ?? String(value ?? '')) : String(value ?? ''))
+  // 输入框始终显示草稿明文（未配置时草稿本身就是掩码 ****）；reveal 只负责把后端明文
+  // 注入草稿显示，不能再拿 item.masked 强制回退——否则用户一编辑就触发 clearReveal，
+  // hideValue 立刻变回 true，把输入框重置成 ****，导致无法连续输入。
+  const shownValue = item.sensitive && revealed ? (revealedValue ?? String(value ?? '')) : String(value ?? '')
+  const inputType = item.sensitive && !revealed ? 'password' : 'text'
   let control: React.ReactNode
 
   if (item.value_type === 'bool') {
@@ -225,9 +228,9 @@ function ConfigField({ item, value, revealed, revealedValue, onReveal, onChange,
   } else if (item.sensitive) {
     control = (
       <div className="row-gap">
-        <input className="config-input" type={hideValue ? 'password' : 'text'}
+        <input className="config-input" type={inputType}
           value={shownValue}
-          placeholder="未设置"
+          placeholder={item.masked ? '已配置（留空清除）' : '未设置'}
           onChange={(e) => onChange(e.target.value)} />
         <button className="btn btn-sm btn-ghost" onClick={onReveal}>{revealed ? '隐藏' : '显示'}</button>
         {testProvider && <button className="btn btn-sm" onClick={onTest}>测试连接</button>}
