@@ -13,7 +13,7 @@ from sqlalchemy import func, or_, select, update
 
 from ...auth import require_user
 from ...core.models import CandidateRow, Subtitle, Video
-from ...core.provider_base import SUBTITLE_EXTENSIONS, Candidate, ProviderError
+from ...core.provider_base import SUBTITLE_EXTENSIONS, Candidate, ProviderError, QuotaExceeded
 from ...worker.tasks import TaskContext
 from ..deps import get_ctx
 
@@ -157,6 +157,10 @@ def install_candidate(candidate_id: int, payload: InstallRequest, ctx: TaskConte
         try:
             saved = orch.install_candidate(video_path, payload.language, cand)
             target = Path(saved)
+        except QuotaExceeded as exc:
+            raise HTTPException(status_code=409, detail={
+                "message": str(exc), "retry_after": round(exc.retry_after or 0),
+            }) from exc
         except ProviderError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 

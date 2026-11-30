@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from ...auth import require_user
-from ...config import get_config_store, rate_limit_for
+from ...config import get_config_store, normalize_provider_name, rate_limit_for
 from ...doctor import probe_provider
 from ...core.quota import QuotaManager
 from ...providers.custom.factory import (
@@ -83,11 +83,13 @@ def list_providers() -> dict:
     custom_meta = {d["name"]: d for d in provider_descriptors()}
 
     health = {h["provider"]: h for h in quota.all_health()}
+    # 显式配置过的源（归一化 key），用于标记 is_default。
+    explicit_limits = {normalize_provider_name(str(k)) for k in rate_limits}
     items: list[dict[str, Any]] = []
     for name in _all_provider_names():
         meta = custom_meta.get(name, {})
         is_custom = name in custom_meta
-        h = health.get(name, {"state": "OK", "fail_count": 0, "cooldown_until": None})
+        h = health.get(name, {"state": "OK", "fail_count": 0, "cooldown_until": None, "wait_until": None})
         cred_fields = [
             {
                 "key": f["key"],
@@ -115,8 +117,12 @@ def list_providers() -> dict:
             "state": h.get("state", "OK"),
             "fail_count": h.get("fail_count", 0),
             "cooldown_until": h.get("cooldown_until"),
+            "wait_until": h.get("wait_until"),
             # 回显有效配额（显式配置优先，否则默认表），与编排层限速、工厂行为一致。
-            "rate_limit": rate_limit_for(rate_limits, name),
+            "rate_limit": (lambda rl: {
+                "count": rl.count, "window_seconds": rl.window_seconds,
+                "is_default": normalize_provider_name(name) not in explicit_limits,
+            })(rate_limit_for(rate_limits, name)),
             "credential_configured": credential_configured,
             "credential_fields": cred_fields,
         })
@@ -132,8 +138,8 @@ def providers_health() -> dict:
 class ProviderUpdate(BaseModel):
     enabled: bool | None = None
     priority: int | None = None
-    # 每源配额上限（请求数/分钟），0 表示不限速；None 表示不修改。
-    rate_limit: int | None = None
+    # 配额：整数 N（60 秒窗口）或 {"count": N, "window_seconds": W}；None 表示不修改。
+    rate_limit: int | dict | None = None
 
 
 @router.patch("/{name}")
@@ -154,11 +160,28 @@ def update_provider(name: str, payload: ProviderUpdate) -> dict:
         priority.insert(max(0, min(payload.priority, len(priority))), name)
         store.set("providers.priority", list(dict.fromkeys(priority)), operator="ui")
     if payload.rate_limit is not None:
-        if payload.rate_limit < 0:
-            raise HTTPException(status_code=400, detail="配额上限不能为负数")
+        raw = payload.rate_limit
+        value: Any = raw
+        if isinstance(raw, bool):
+            raise HTTPException(status_code=400, detail="配额格式非法")
+        if isinstance(raw, dict):
+            count = raw.get("count", 0)
+            window = raw.get("window_seconds", 60)
+            if (isinstance(count, bool) or isinstance(window, bool)
+                    or not isinstance(count, (int, float)) or not isinstance(window, (int, float))
+                    or int(count) != count or int(window) != window
+                    or count < 0 or window < 1):
+                raise HTTPException(status_code=400, detail="配额格式非法：count 需 >=0，window_seconds 需 >=1")
+            value = {"count": int(count), "window_seconds": int(window)}
+        elif isinstance(raw, (int, float)):
+            if int(raw) != raw or raw < 0:
+                raise HTTPException(status_code=400, detail="配额上限不能为负数")
+            value = int(raw)
+        else:
+            raise HTTPException(status_code=400, detail="配额格式非法")
         limits = dict(store.get("providers.rate_limit") or {})
         # 显式存 0 表示不限速；不能移除条目，否则 ASSRT 会被默认配额兜底回 20。
-        limits[name] = payload.rate_limit
+        limits[name] = value
         store.set("providers.rate_limit", limits, operator="ui")
     return {"ok": True, "name": name}
 
@@ -185,6 +208,6 @@ def provider_quota(name: str) -> dict:
 
 @router.post("/{name}/reset-health")
 def reset_provider_health(name: str) -> dict:
-    """手动解除熔断（人工确认站点已恢复时用）。"""
+    """手动解除熔断与配额等待（人工确认站点已恢复时用）。"""
     _quota().reset_health(name)
-    return {"ok": True, "provider": name, "state": "OK"}
+    return {"ok": True, "provider": name, "state": "OK", "wait_until": None}
