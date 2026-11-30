@@ -16,6 +16,8 @@ import io
 import logging
 import re
 import zipfile
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from abc import ABC, abstractmethod
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -56,7 +58,40 @@ class CaptchaError(ProviderError):
 
 
 class QuotaExceeded(ProviderError):
-    """配额耗尽。"""
+    """配额耗尽（本地窗口判定或站点返回限流信号）。
+
+    retry_after：建议等待秒数；trigger：local（本地窗口）或 upstream（站点信号）。
+    """
+
+    def __init__(self, message: str, retry_after: float | None = None,
+                 trigger: str = "upstream"):
+        super().__init__(message)
+        self.retry_after = retry_after
+        self.trigger = trigger if trigger in ("local", "upstream") else "upstream"
+
+
+def parse_retry_after(value: str | None) -> float | None:
+    """解析 Retry-After：纯数字秒数或 HTTP-date（按 UTC 算剩余秒）。
+
+    无法解析或已过期返回 None。
+    """
+    if not value:
+        return None
+    raw = str(value).strip()
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        pass
+    try:
+        when = parsedate_to_datetime(raw)
+        if when is None:
+            return None
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        remaining = (when - datetime.now(timezone.utc)).total_seconds()
+        return max(0.0, remaining)
+    except (TypeError, ValueError, OverflowError):
+        return None
 
 
 @dataclass
