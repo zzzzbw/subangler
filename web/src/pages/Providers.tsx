@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
+type RateUnit = 'seconds' | 'minutes' | 'hours' | 'days'
+type RateDraft = { count: string; window: string; unit: RateUnit }
 import { api } from '../api'
 import type { ProviderItem } from '../types'
 import { Badge, Card, Dot, Empty, ErrorBox, PageHead, Spinner, langLabel, type ToastPush } from '../components/ui'
@@ -27,8 +29,14 @@ export default function Providers({ push }: { push: ToastPush }) {
   const [credTest, setCredTest] = useState<Record<string, string>>({})
   const [selectionMode, setSelectionMode] = useState('score')
   const [modeBusy, setModeBusy] = useState(false)
-  // 每源配额上限（请求/分钟）的编辑草稿，0 表示不限速。
-  const [rateDraft, setRateDraft] = useState<Record<string, string>>({})
+  // 每源配额编辑草稿：次数 + 窗口长度 + 单位。count=0 表示不限速。
+  const [rateDraft, setRateDraft] = useState<Record<string, RateDraft>>({})
+  // 每秒刷新 WAITING 倒计时。
+  const [, setTick] = useState(0)
+  useEffect(() => {
+    const t = setInterval(() => setTick((n) => n + 1), 1000)
+    return () => clearInterval(t)
+  }, [])
   const [rateBusy, setRateBusy] = useState<string | null>(null)
 
   const load = useCallback(async () => {
@@ -45,7 +53,7 @@ export default function Providers({ push }: { push: ToastPush }) {
       setRateDraft((prev) => {
         const next = { ...prev }
         for (const p of data) {
-          if (next[p.name] === undefined) next[p.name] = String(p.rate_limit ?? 0)
+          if (next[p.name] === undefined) next[p.name] = draftFromRateLimit(p.rate_limit)
         }
         return next
       })
@@ -94,19 +102,27 @@ export default function Providers({ push }: { push: ToastPush }) {
   }
 
   async function resetHealth(p: ProviderItem) {
-    try { await api.post(`/api/providers/${encodeURIComponent(p.name)}/reset-health`); push('已解除熔断'); load() }
-    catch (e) { push((e as Error).message, 'error') }
+    const waiting = p.state === 'WAITING'
+    try {
+      await api.post(`/api/providers/${encodeURIComponent(p.name)}/reset-health`)
+      push(waiting ? '已解除等待' : '已解除熔断'); load()
+    } catch (e) { push((e as Error).message, 'error') }
   }
 
   async function saveRateLimit(p: ProviderItem) {
-    const raw = rateDraft[p.name] ?? '0'
-    const value = Number(raw)
-    if (!Number.isInteger(value) || value < 0) { push('配额上限需为 0 或正整数', 'error'); return }
+    const draft = rateDraft[p.name] ?? draftFromRateLimit(p.rate_limit)
+    const count = Number(draft.count)
+    const window = Number(draft.window)
+    if (!Number.isInteger(count) || count < 0) { push('次数需为 0 或正整数', 'error'); return }
+    if (!Number.isInteger(window) || window < 1) { push('窗口长度需为正整数', 'error'); return }
+    const windowSeconds = window * UNIT_SECONDS[draft.unit]
     setRateBusy(p.name)
     try {
-      await api.patch(`/api/providers/${encodeURIComponent(p.name)}`, { rate_limit: value })
-      push(value === 0 ? `${p.display_name} 已设为不限速` : `${p.display_name} 配额上限已设为 ${value}/分钟`, 'ok')
-      setRateDraft((prev) => ({ ...prev, [p.name]: String(value) }))
+      await api.patch(`/api/providers/${encodeURIComponent(p.name)}`,
+        { rate_limit: { count, window_seconds: windowSeconds } })
+      push(count === 0 ? `${p.display_name} 已设为不限速`
+        : `${p.display_name} 配额已设为 ${count} 次 / ${window}${unitLabel(draft.unit)}`, 'ok')
+      setRateDraft((prev) => ({ ...prev, [p.name]: draft }))
       load()
     } catch (e) { push((e as Error).message, 'error') }
     finally { setRateBusy(null) }
@@ -236,10 +252,14 @@ export default function Providers({ push }: { push: ToastPush }) {
           {sorted.map((p, idx) => {
             const q = quotaDetail[p.name]
             const isAbnormal = p.state === 'THROTTLED'
+            const isWaiting = p.state === 'WAITING'
+            const dotTone = p.enabled ? (isAbnormal ? 'error' : isWaiting ? 'warn' : 'ok') : 'muted'
             const hasCred = p.credential_fields.length > 0
+            const rate = rateDraft[p.name] ?? draftFromRateLimit(p.rate_limit)
+            const rateChanged = rate.count !== String(p.rate_limit.count) || rate.window !== String(windowInUnit(p.rate_limit.window_seconds, rate.unit)) || rate.unit !== unitFromSeconds(p.rate_limit.window_seconds)
             const draftChanged = p.credential_fields.some((f) => (credDraft[f.key] ?? f.masked) !== f.masked)
             return (
-              <div key={p.name} className={`provider-card ${isAbnormal ? 'abnormal' : ''} ${dragName === p.name ? 'dragging' : ''}`}>
+              <div key={p.name} className={`provider-card ${isAbnormal ? 'abnormal' : ''} ${isWaiting ? 'waiting' : ''} ${dragName === p.name ? 'dragging' : ''}`}>
                 <div className="provider-card-row" draggable onDragStart={() => setDragName(p.name)} onDragOver={(e) => e.preventDefault()} onDrop={() => dropOn(p.name)}>
                   <div className="provider-grip" title="拖拽调整优先级">⋮⋮</div>
                   <div className="provider-index">{idx + 1}</div>
@@ -247,24 +267,38 @@ export default function Providers({ push }: { push: ToastPush }) {
                     <div className="provider-title">
                       <strong>{p.display_name}</strong>
                       <Badge tone={p.kind === 'custom' ? 'accent' : 'muted'}>{p.kind === 'custom' ? '自建' : '原生'}</Badge>
-                      <Dot tone={p.enabled ? (isAbnormal ? 'error' : 'ok') : 'muted'} pulse={p.enabled && !isAbnormal} />
+                      <Dot tone={dotTone} pulse={p.enabled && !isAbnormal && !isWaiting} />
                       <span className="provider-state">{stateLabel(p.state)}</span>
                     </div>
                     <div className="provider-meta">
                       <span>语言: {p.languages.map((l) => langLabel(l, true)).join(' / ')}</span>
                       <span>{p.credential_configured === null ? '无需凭证' : p.credential_configured ? '凭证已配置' : '凭证未配置'}</span>
+                      <span className="muted">{p.kind === 'custom' ? '配额用尽会自动等待并恢复' : '仅做下载前节流，不参与配额等待'}</span>
                       {p.fail_count > 0 && <span className="warn-text">失败 {p.fail_count} 次</span>}
                       {p.cooldown_until && <span className="warn-text">冷却至 {formatTime(p.cooldown_until)}</span>}
+                      {isWaiting && p.wait_until && <span className="warn-text">约 {countdown(p.wait_until)} 秒后恢复</span>}
                     </div>
                     <div className="provider-rate">
-                      <label title="每分钟最多请求次数，降低可减少被站点限流导致的熔断；0 表示不限速">
-                        配额上限
+                      <label title="窗口内最多请求次数；降低可减少被站点限流；0 表示不限速">
+                        配额
                         <input className="config-input rate-input" type="number" min={0} step={1}
-                          value={rateDraft[p.name] ?? String(p.rate_limit ?? 0)}
-                          onChange={(e) => setRateDraft((prev) => ({ ...prev, [p.name]: e.target.value }))} />
-                        <span className="muted">次/分钟（0 = 不限速）</span>
+                          value={rate.count}
+                          onChange={(e) => setRateDraft((prev) => ({ ...prev, [p.name]: { ...rate, count: e.target.value } }))} />
+                        <span className="muted">次 /</span>
+                        <input className="config-input rate-input" type="number" min={1} step={1}
+                          value={rate.window}
+                          onChange={(e) => setRateDraft((prev) => ({ ...prev, [p.name]: { ...rate, window: e.target.value } }))} />
+                        <select className="config-input rate-unit"
+                          value={rate.unit}
+                          onChange={(e) => setRateDraft((prev) => ({ ...prev, [p.name]: { ...rate, unit: e.target.value as RateUnit } }))}>
+                          <option value="seconds">秒</option>
+                          <option value="minutes">分钟</option>
+                          <option value="hours">小时</option>
+                          <option value="days">天</option>
+                        </select>
+                        {p.rate_limit.is_default && <Badge tone="muted">默认</Badge>}
                       </label>
-                      {(rateDraft[p.name] ?? String(p.rate_limit ?? 0)) !== String(p.rate_limit ?? 0) && (
+                      {rateChanged && (
                         <button className="btn btn-sm btn-primary" onClick={() => saveRateLimit(p)} disabled={rateBusy === p.name}>
                           {rateBusy === p.name ? '保存中…' : '保存'}
                         </button>
@@ -284,7 +318,8 @@ export default function Providers({ push }: { push: ToastPush }) {
                       title="管理该源的凭证">{credOpen === p.name ? '收起凭证' : '凭证'}</button>}
                     <button className="btn btn-sm" onClick={() => test(p)} disabled={busy === p.name}>测试</button>
                     <button className="btn btn-sm btn-ghost" onClick={() => viewQuota(p)}>配额</button>
-                    {isAbnormal && <button className="btn btn-sm btn-ghost" onClick={() => resetHealth(p)}>解熔断</button>}
+                    {(isAbnormal || isWaiting) && <button className="btn btn-sm btn-ghost" onClick={() => resetHealth(p)}>
+                      {isWaiting ? '解除等待' : '解熔断'}</button>}
                   </div>
                 </div>
                 {credOpen === p.name && hasCred && (
@@ -323,16 +358,39 @@ export default function Providers({ push }: { push: ToastPush }) {
       )}
 
       <p className="hint-block">
-        说明：凭证可直接在各源卡片内「凭证」处管理；配额上限控制该源每分钟最多请求次数，降低可减少被站点限流（429/403/509），
-        从而减少连续失败触发的熔断。ASSRT 默认 20 次/分钟（官方初始配额），可直接修改；0 表示不限速。原生源来自 Subliminal 插件，
-        自建源（ASSRT / SubDL / Zimuku）使用各自官方协议。
+        说明：凭证可直接在各源卡片内「凭证」处管理；配额表示「窗口内最多 N 次请求」，降低可减少被站点限流。
+        自建源配额用尽会自动等待并恢复，期间改用其他可用源；原生源仅做下载前节流，不参与配额等待。
+        ASSRT 默认 20 次/60 秒（官方初始配额），可直接修改；0 表示不限速。
       </p>
     </div>
   )
 }
 
+const UNIT_SECONDS: Record<RateUnit, number> = {
+  seconds: 1, minutes: 60, hours: 3600, days: 86400,
+}
+function unitLabel(u: RateUnit): string {
+  return { seconds: '秒', minutes: '分钟', hours: '小时', days: '天' }[u]
+}
+function unitFromSeconds(seconds: number): RateUnit {
+  if (seconds >= 86400 && seconds % 86400 === 0) return 'days'
+  if (seconds >= 3600 && seconds % 3600 === 0) return 'hours'
+  if (seconds >= 60 && seconds % 60 === 0) return 'minutes'
+  return 'seconds'
+}
+function windowInUnit(seconds: number, unit: RateUnit): number {
+  return Math.round(seconds / UNIT_SECONDS[unit])
+}
+function draftFromRateLimit(rl: { count: number; window_seconds: number }): RateDraft {
+  const unit = unitFromSeconds(rl.window_seconds || 60)
+  return { count: String(rl.count ?? 0), window: String(windowInUnit(rl.window_seconds || 60, unit)), unit }
+}
+function countdown(iso: string): number {
+  const remain = Math.ceil((new Date(iso).getTime() - Date.now()) / 1000)
+  return Math.max(0, remain)
+}
 function stateLabel(s: string): string {
-  const map: Record<string, string> = { OK: '健康', THROTTLED: '限流中' }
+  const map: Record<string, string> = { OK: '健康', THROTTLED: '限流中', WAITING: '配额等待' }
   return map[s] || s
 }
 function formatTime(iso: string): string {

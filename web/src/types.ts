@@ -107,7 +107,8 @@ export interface ProviderItem {
   state: string
   fail_count: number
   cooldown_until: string | null
-  rate_limit: unknown
+  wait_until: string | null
+  rate_limit: { count: number; window_seconds: number; is_default: boolean }
   credential_configured: boolean | null
   credential_fields: {
     key: string
