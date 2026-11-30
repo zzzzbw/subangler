@@ -45,6 +45,7 @@ export default function Dashboard({ push }: { push: ToastPush }) {
   const abnormal = videos.filter(isAbnormal)
   const enabledProviders = providers.filter((p) => p.enabled)
   const brokenProviders = providers.filter((p) => p.state === 'THROTTLED')
+  const waitingProviders = providers.filter((p) => p.state === 'WAITING')
 
   async function quickScanAll() {
     setTriggerBusy(true)
@@ -71,7 +72,9 @@ export default function Dashboard({ push }: { push: ToastPush }) {
         <StatCard label="视频总数" value={stats.total} tone="accent" sub={`${hasSub} 集已有中文字幕`} />
         <StatCard label="缺失中文字幕" value={missingZh} tone={missingZh ? 'warn' : 'ok'} sub="无中文外挂或内嵌字幕" to="/videos?status=missing_zh" />
         <StatCard label="覆盖率" value={`${coverage}%`} tone={coverage >= 80 ? 'ok' : 'warn'} sub="有中文字幕的剧集占比" />
-        <StatCard label="可用字幕源" value={`${enabledProviders.length}/${providers.length}`} tone={enabledProviders.length ? 'ok' : 'error'} sub={`${brokenProviders.length} 个异常`} to="/providers" />
+        <StatCard label="可用字幕源" value={`${enabledProviders.length}/${providers.length}`}
+          tone={!enabledProviders.length || brokenProviders.length ? 'error' : waitingProviders.length ? 'warn' : 'ok'}
+          sub={`限流中 ${brokenProviders.length} · 配额等待 ${waitingProviders.length}`} to="/providers" />
       </div>
 
       <div className="grid-1">

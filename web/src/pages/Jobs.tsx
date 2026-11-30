@@ -100,6 +100,7 @@ export default function Jobs({ push }: { push: ToastPush }) {
   const EPISODE_STEPS = new Set([
     'provider_searched', 'provider_search_failed', 'scored', 'selection', 'downloaded',
     'download_failed', 'below_threshold', 'provider_throttled', 'skip_existing',
+    'quota_wait', 'provider_waiting', 'quota_resumed', 'quota_fallback', 'quota_unprocessed',
   ])
   const globalLogs = otherDecisions.filter((d) => !EPISODE_STEPS.has(d.step))
   const episodeLogs = otherDecisions.filter((d) => EPISODE_STEPS.has(d.step))
@@ -172,7 +173,11 @@ export default function Jobs({ push }: { push: ToastPush }) {
               <div className="job-progress-track big"><div className="job-progress-fill" style={{ width: `${shownProgress}%` }} /></div>
               {shownState === 'RUNNING' && <p className="live-hint"><span className="dot dot-ok dot-pulse" /> 实时更新中（SSE）</p>}
               {shownState !== 'SUCCESS' && (active.error_message || live?.error_message) && (
-                <div className="error-box"><span>{humanizeReason(live?.error_message || active.error_message)}</span></div>
+                <div className={active.error_code === 'QUOTA_PENDING' ? 'warn-box' : 'error-box'}>
+                  <span>{active.error_code === 'QUOTA_PENDING'
+                    ? (live?.error_message || active.error_message)
+                    : humanizeReason(live?.error_message || active.error_message)}</span>
+                </div>
               )}
               <h3 className="subhead">决策日志</h3>
               {decisions.length === 0 && !legacySummary ? <Empty text="暂无决策记录" hint="扫描或下载时这里会实时列出正在处理的媒体文件" /> : (
@@ -370,6 +375,15 @@ function annotateDecisionRows(rows: Decision[]): AnnotatedDecision[] {
 // 决策行的原因文案：有原始 reason 就友好化；没有则按步骤给实际含义，
 // 避免显示无意义的「—」。评分行有候选时详情已在下方候选面板，原因留空。
 function decisionReason(d: AnnotatedDecision, minScore: number): string {
+  // 配额等待相关步骤走专用文案：通用 humanizeReason 会把含「配额」的原文
+  // 统一改写成「稍后自动重试」，与「超出上限不续跑」的实际语义不符。
+  switch (d.step) {
+    case 'quota_wait': return d.provider ? `等待 ${d.provider} 配额恢复` : '进入配额等待'
+    case 'provider_waiting': return d.provider ? `跳过等待中的 ${d.provider}` : '跳过等待中的源'
+    case 'quota_resumed': return d.provider ? `${d.provider} 配额恢复，继续处理` : '配额恢复，继续处理'
+    case 'quota_fallback': return '换用其他源的达标候选'
+    case 'quota_unprocessed': return '配额等待超出上限，本轮未处理（可稍后重新下载）'
+  }
   if (d.reason) return humanizeReason(d.reason)
   switch (d.step) {
     case 'provider_searched': {
@@ -431,7 +445,7 @@ function DecisionRows({ rows, minScore }: { rows: AnnotatedDecision[]; minScore:
 function downloadLabel(status?: string): string {
   const map: Record<string, string> = {
     downloaded: '已下载', skipped_existing: '已跳过', no_candidate: '无候选',
-    below_threshold: '评分不足', throttled: '限流', failed: '失败',
+    below_threshold: '评分不足', throttled: '限流', quota_pending: '配额未处理', failed: '失败',
   }
   return status ? (map[status] || status) : '未知'
 }
@@ -439,7 +453,7 @@ function downloadLabel(status?: string): string {
 function downloadTone(status?: string): string {
   if (status === 'downloaded') return 'ok'
   if (status === 'failed' || status === 'throttled') return 'error'
-  if (status === 'below_threshold' || status === 'no_candidate') return 'warn'
+  if (status === 'below_threshold' || status === 'no_candidate' || status === 'quota_pending') return 'warn'
   return 'muted'
 }
 
@@ -458,6 +472,9 @@ function stepLabel(step: string): string {
     provider_skipped: '跳过字幕源', provider_searched: '搜索完成',
     provider_search_failed: '字幕源搜索失败', search_failed: '搜索失败',
     rate_limited: '触发限速', candidate_installed: '人工安装',
+    quota_wait: '进入配额等待', provider_waiting: '跳过等待中的源',
+    quota_resumed: '配额恢复，继续', quota_fallback: '换用其他源',
+    quota_unprocessed: '配额未处理',
   }
   // 后端新增的 step 未在此登记时显示原文，避免空白。
   return map[step] || step
