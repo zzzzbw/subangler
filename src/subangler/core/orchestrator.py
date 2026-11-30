@@ -453,11 +453,15 @@ class DownloadOrchestrator:
 
         # 5) + 6) 按偏好顺序遍历达标候选，逐个做可用性/限速判定并下载。
         # 任一候选失败或源进入等待，降级到下一个可用源的达标候选。
-        attempted: str | None = None  # 上一个尝试过的源，用于写 quota_fallback
+        prev_provider: str | None = None  # 上一个进入过下载的源，用于写 quota_fallback
         for item in qualified:
             name = item.provider
             norm = normalize_provider_name(name)
             is_custom = item.source == "custom"
+
+            # 换源日志：上一候选已进入下载，现在改用另一个源的达标候选。
+            if prev_provider is not None and prev_provider != name:
+                self._log("quota_fallback", from_provider=prev_provider, to_provider=name, score=item.score)
 
             # 下载前可用性判定。
             ok, reason = self.quota.is_available(name)
@@ -467,6 +471,7 @@ class DownloadOrchestrator:
                               wait_seconds=int(self.quota.wait_remaining(name)))
                 else:
                     self._log("provider_throttled", provider=name, reason=reason)
+                prev_provider = name
                 continue
 
             # 下载前限速：原生源与未自带请求级限速的自建源走下载级滑动窗口扣减。
@@ -480,13 +485,11 @@ class DownloadOrchestrator:
                             f"{name} 触发限速", retry_after=wait, trigger="local"))
                     else:
                         self._log("rate_limited", provider=name, video=video.name)
+                    prev_provider = name
                     continue
 
-            # 降级日志：之前已有候选被选中过，现在换源。
-            if attempted is not None and attempted != name:
-                self._log("quota_fallback", from_provider=attempted, to_provider=name, score=item.score)
-            attempted = name
-
+            # 进入下载即标记，保证下载抛异常降级时下一个候选能写换源日志。
+            prev_provider = name
             try:
                 if item.source == "native":
                     saved_path = self._download_native(video, item)

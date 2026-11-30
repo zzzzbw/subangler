@@ -758,3 +758,25 @@ def test_disabled_wait_local_rate_limit_only_throttles(quota, tmp_path):
     assert quota.health("subdl").fail_count == 0
     assert all(r.get("step") != "quota_wait" for r in logs)
     wait_fn.assert_not_called()
+
+
+def test_fallback_logged_when_native_throttled_before_download(quota, tmp_path):
+    """原生候选下载前限速被拒 → 换自建达标候选，写换源日志。"""
+    path = str(tmp_path / "show.mkv")
+    video = make_video(path)
+    native = make_sub(provider="opensubtitles")
+    kernel = _scored_kernel(video, {native: 95}, {"native": native})
+    custom = _custom("subdl", score=80)
+    custom.languages = frozenset({"en"})
+    logs: list[dict] = []
+    cfg = OrchestratorConfig(languages=["en"], providers=["opensubtitles", "subdl"], min_score=60,
+                             rate_limits={"opensubtitles": 1})
+    orch = DownloadOrchestrator(cfg, kernel, quota, custom_providers={"subdl": custom},
+                                on_decision=logs.append)
+    first = orch.download_video(path)[0]
+    assert first.status == "downloaded" and first.provider == "opensubtitles"
+    second = orch.download_video(path)[0]
+    assert second.status == "downloaded" and second.provider == "subdl"
+    assert any(r.get("step") == "quota_fallback"
+               and r.get("from_provider") == "opensubtitles"
+               and r.get("to_provider") == "subdl" for r in logs)
