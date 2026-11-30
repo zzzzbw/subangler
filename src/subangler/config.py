@@ -121,7 +121,18 @@ def normalize_flaresolverr_url(raw: str | None) -> str:
     return url
 
 
-# 各字幕源默认配额上限（请求/分钟），0 = 不限速。
+@dataclass(frozen=True)
+class RateLimit:
+    """某源的配额窗口：window_seconds 秒内最多 count 次；count <= 0 表示不限速。
+
+    整数写法等价于 window_seconds=60（兼容旧配置与页面）。
+    """
+
+    count: int
+    window_seconds: int = 60
+
+
+# 各字幕源默认配额上限（请求/分钟），0 = 不限速；语义为 60 秒窗口。
 # 新增字幕源时如需默认限速，在这里登记一行即可，UI 显示、工厂、编排层限速会自动生效。
 # 目前只有 ASSRT 有官方配额数据（初始 20 次/分钟，token 与 IP 共享）；其他源默认不限速。
 DEFAULT_RATE_LIMITS: dict[str, int] = {"assrt": 20}
@@ -136,17 +147,50 @@ def normalize_provider_name(name: str) -> str:
     return re.sub(r"[._-]", "", (name or "").strip().lower())
 
 
-def rate_limit_for(limits: dict | None, provider: str) -> int:
+def _parse_rate_limit(value: Any) -> RateLimit:
+    """把单个配额值解析为 RateLimit。
+
+    支持两种写法：整数 N（60 秒窗口）或 {"count": N, "window_seconds": W}。
+    对象缺 window_seconds 取 60；count <= 0 一律表示不限（RateLimit(0, 60)）。
+    非法值（负数 count、负数窗口、非数字、非整数类型）抛 ValueError。
+    """
+    if isinstance(value, bool):
+        raise ValueError("配额必须是整数或 {count, window_seconds} 对象")
+    if isinstance(value, int):
+        if value < 0:
+            raise ValueError("count 必须 >= 0")
+        return RateLimit(value, 60)
+    if isinstance(value, dict):
+        raw_count = value.get("count", 0)
+        raw_window = value.get("window_seconds", 60)
+        if isinstance(raw_count, bool) or isinstance(raw_window, bool):
+            raise ValueError("count / window_seconds 必须为整数")
+        try:
+            count = int(raw_count)
+            window = int(raw_window)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("count / window_seconds 必须为数字") from exc
+        if count < 0:
+            raise ValueError("count 必须 >= 0")
+        if window < 1:
+            raise ValueError("window_seconds 必须 >= 1")
+        return RateLimit(count, window)
+    raise ValueError("配额必须是整数或 {count, window_seconds} 对象")
+
+
+def rate_limit_for(limits: dict | None, provider: str) -> RateLimit:
     """解析某源的有效配额：显式配置优先，否则用默认表，未登记则 0（不限速）。
 
     查找时对 key 做归一化匹配，兼容别名与大小写差异；显式 0 会被正确保留。
+    返回 RateLimit(count, window_seconds)；整数写法等价于 60 秒窗口。
+    非法值抛 ValueError。
     """
     limits = limits or {}
     key = normalize_provider_name(provider)
     for cfg_key, cfg_value in limits.items():
         if normalize_provider_name(str(cfg_key)) == key:
-            return max(0, int(cfg_value))
-    return max(0, int(DEFAULT_RATE_LIMITS.get(key, 0)))
+            return _parse_rate_limit(cfg_value)
+    return _parse_rate_limit(DEFAULT_RATE_LIMITS.get(key, 0))
 
 
 _VALID_LOG_LEVELS = {"critical", "error", "warning", "info", "debug", "trace"}
@@ -172,6 +216,9 @@ DEFAULTS: dict[str, ConfigEntry] = {
     "providers.min_score": ConfigEntry("providers.min_score", "int", False, 60, "最低接受评分"),
     "providers.timeout_seconds": ConfigEntry("providers.timeout_seconds", "int", False, 20, "请求超时"),
     "providers.rate_limit": ConfigEntry("providers.rate_limit", "json", False, dict(DEFAULT_RATE_LIMITS), "各源限速默认表（ASSRT 20/分钟，未登记源 0 不限速）"),
+    "providers.quota_wait_enabled": ConfigEntry("providers.quota_wait_enabled", "bool", False, True, "配额用尽时自动等待恢复（仅自建源）；关闭后直接记限流不可用"),
+    "providers.quota_wait_max_seconds": ConfigEntry("providers.quota_wait_max_seconds", "int", False, 600, "单次原地等待上限（秒）"),
+    "providers.quota_wait_max_retries": ConfigEntry("providers.quota_wait_max_retries", "int", False, 2, "同一部视频对同一个字幕源的等待次数上限"),
     "providers.endpoints": ConfigEntry("providers.endpoints", "json", False, {}, "站点 URL 覆盖"),
     "credentials.opensubtitles_api_key": ConfigEntry("credentials.opensubtitles_api_key", "str", True, "", "OpenSubtitles.com API Key"),
     "credentials.opensubtitles_username": ConfigEntry("credentials.opensubtitles_username", "str", True, "", "OpenSubtitles.com 用户名"),

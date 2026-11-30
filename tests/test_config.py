@@ -11,6 +11,7 @@ from subangler.config import (
     DEFAULT_RATE_LIMITS,
     ConfigError,
     ConfigStore,
+    RateLimit,
     normalize_provider_name,
     rate_limit_for,
 )
@@ -106,9 +107,9 @@ def test_unused_config_rows_removed_on_upgrade(tmp_path):
 
 
 def test_rate_limit_default_table_covers_all_providers():
-    """默认配额表：ASSRT 有官方默认 20；其余（含未来新增源）统一默认 0（不限速）。"""
-    assert rate_limit_for({}, "assrt") == 20
-    assert rate_limit_for({}, "subdl") == 0  # 未登记源默认 0，对 brand_new_provider 等同样成立
+    """默认配额表：ASSRT 有官方默认 20 次/60 秒；其余（含未来新增源）统一默认 0（不限速）。"""
+    assert rate_limit_for({}, "assrt") == RateLimit(20, 60)
+    assert rate_limit_for({}, "subdl") == RateLimit(0, 60)  # 未登记源默认 0，对 brand_new_provider 等同样成立
     assert DEFAULT_RATE_LIMITS == {"assrt": 20}
 
 
@@ -117,10 +118,10 @@ def test_rate_limit_lookup_normalizes_provider_name():
     # 显示名 "OpenSubtitles.com" / "opensubtitles-com" 都能命中 UI 存的 opensubtitlescom
     limits = {"opensubtitlescom": 7}
     assert normalize_provider_name("OpenSubtitles.com") == normalize_provider_name("opensubtitlescom")
-    assert rate_limit_for(limits, "OpenSubtitles.com") == 7
-    assert rate_limit_for(limits, "opensubtitles-com") == 7
+    assert rate_limit_for(limits, "OpenSubtitles.com") == RateLimit(7, 60)
+    assert rate_limit_for(limits, "opensubtitles-com") == RateLimit(7, 60)
     # 显式 0 不被默认表覆盖
-    assert rate_limit_for({"assrt": 0}, "assrt") == 0
+    assert rate_limit_for({"assrt": 0}, "assrt") == RateLimit(0, 60)
 
 
 def test_secret_encrypted_at_rest_and_masked(store):
