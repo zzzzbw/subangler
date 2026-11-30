@@ -716,3 +716,45 @@ def test_absurd_upstream_wait_is_ignored(quota, tmp_path):
     assert seconds <= 600
     assert quota.wait_remaining("subdl") <= 600
     assert any("站点返回的等待时长异常，已忽略" in (r.get("reason") or "") for r in logs)
+
+
+def test_disabled_wait_search_quota_only_throttles(quota, tmp_path):
+    """关闭开关 + 自建搜索配额异常 → throttled，源保持 OK、无 quota_wait 日志。"""
+    from subangler.core.provider_base import QuotaExceeded
+
+    kernel = _custom_kernel(str(tmp_path / "sh.mkv"))
+    source = _custom("subdl", search_error=QuotaExceeded("q", retry_after=30, trigger="local"))
+    logs: list[dict] = []
+    wait_fn = MagicMock(return_value=True)
+    cfg = OrchestratorConfig(languages=["zh"], providers=["subdl"], min_score=60,
+                             quota_wait_enabled=False)
+    orch = DownloadOrchestrator(cfg, kernel, quota, custom_providers={"subdl": source},
+                                on_decision=logs.append, wait_fn=wait_fn)
+    result = orch.download_video(str(tmp_path / "sh.mkv"))[0]
+    assert result.status == "throttled"
+    assert quota.health("subdl").state == "OK"
+    assert quota.health("subdl").wait_until is None
+    assert quota.wait_remaining("subdl") == 0
+    assert quota.health("subdl").fail_count == 0
+    assert all(r.get("step") != "quota_wait" for r in logs)
+    wait_fn.assert_not_called()
+
+
+def test_disabled_wait_local_rate_limit_only_throttles(quota, tmp_path):
+    """关闭开关 + 非自带请求级限速的自建源下载前限速被拒 → 不进入 WAITING。"""
+    kernel = _custom_kernel(str(tmp_path / "sh.mkv"))
+    source = _custom("subdl")
+    logs: list[dict] = []
+    wait_fn = MagicMock(return_value=True)
+    cfg = OrchestratorConfig(languages=["zh"], providers=["subdl"], min_score=60,
+                             rate_limits={"subdl": 1}, quota_wait_enabled=False)
+    orch = DownloadOrchestrator(cfg, kernel, quota, custom_providers={"subdl": source},
+                                on_decision=logs.append, wait_fn=wait_fn)
+    assert orch.download_video(str(tmp_path / "sh.mkv"))[0].status == "downloaded"
+    assert orch.download_video(str(tmp_path / "sh.mkv"))[0].status == "throttled"
+    assert quota.health("subdl").state == "OK"
+    assert quota.health("subdl").wait_until is None
+    assert quota.wait_remaining("subdl") == 0
+    assert quota.health("subdl").fail_count == 0
+    assert all(r.get("step") != "quota_wait" for r in logs)
+    wait_fn.assert_not_called()

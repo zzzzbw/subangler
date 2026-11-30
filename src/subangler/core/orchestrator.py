@@ -236,6 +236,9 @@ class DownloadOrchestrator:
 
     def _enter_wait(self, provider_name: str, exc: QuotaExceeded) -> float:
         """把自建源置为等待，写决策日志，返回建议等待秒数。不调用 record_failure。"""
+        # 关闭配额等待时直接记限流：不改状态、不写日志、不记上游命中。
+        if not self.config.quota_wait_enabled:
+            return 0.0
         name = provider_name.lower()
         limit = self._rate_limit(provider_name)
         trigger = exc.trigger
