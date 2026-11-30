@@ -24,8 +24,8 @@ from babelfish import Language
 from subliminal.subtitle import Subtitle
 from subliminal.video import Video
 
-from ..config import normalize_provider_name, rate_limit_for
-from .provider_base import Candidate, DownloadedSubtitle, ProviderAdapter, ProviderError
+from ..config import RateLimit, normalize_provider_name, rate_limit_for
+from .provider_base import Candidate, DownloadedSubtitle, ProviderAdapter, ProviderError, QuotaExceeded
 from .quota import QuotaManager
 from .subliminal_adapter import (
     SUBLIMINAL_PLUGINS,
@@ -38,7 +38,7 @@ from .subliminal_adapter import (
 
 logger = logging.getLogger(__name__)
 
-# 自带请求级令牌桶的源：其内部已按每次 HTTP 请求扣令牌（配额语义更精确），
+# 自带请求级限速的源：其内部已按每次 HTTP 请求扣滑动窗口（配额语义更精确），
 # 编排层对这类源跳过下载级扣减，避免对同一 key 双重扣减。
 # 新增自带请求级限速的源时，在这里登记归一化后的源名即可。
 SELF_RATE_LIMITED = frozenset({"assrt"})
@@ -48,7 +48,7 @@ SELF_RATE_LIMITED = frozenset({"assrt"})
 class DownloadOutcome:
     video_path: str
     language: str
-    status: str  # downloaded | skipped_existing | no_candidate | below_threshold | throttled | failed
+    status: str  # downloaded | skipped_existing | no_candidate | below_threshold | throttled | failed | quota_pending
     provider: str | None = None
     score: int | None = None
     subtitle_path: str | None = None
@@ -69,7 +69,10 @@ class OrchestratorConfig:
     provider_order: list[str] = field(default_factory=list)  # 字幕源页面拖拽顺序（providers.priority）
     skip_existing: bool = True
     single_file: bool = False
-    rate_limits: dict[str, int] = field(default_factory=dict)
+    rate_limits: dict[str, Any] = field(default_factory=dict)
+    quota_wait_enabled: bool = True
+    quota_wait_max_seconds: int = 600
+    quota_wait_max_retries: int = 2
 
 
 @dataclass
@@ -95,6 +98,7 @@ class DownloadOrchestrator:
         custom_providers: dict[str, ProviderAdapter] | None = None,
         on_progress: Callable[[int, str], None] | None = None,
         job_id: int | None = None,
+        wait_fn: Callable[[dict[str, float]], bool] | None = None,
     ):
         self.config = config
         self.kernel = kernel
@@ -102,6 +106,9 @@ class DownloadOrchestrator:
         self.on_decision = on_decision
         self.on_progress = on_progress
         self.job_id = job_id
+        self.wait_fn = wait_fn
+        # 每视频对每源等待次数（不落库），键 (video_path, provider小写)；download_video 开头清空。
+        self._waited: dict[tuple[str, str], int] = {}
         self.custom_providers: dict[str, ProviderAdapter] = custom_providers or {}
         if cache_path:
             from .subliminal_adapter import configure_cache
@@ -155,6 +162,8 @@ class DownloadOrchestrator:
         下载阶段 Subliminal 单视频扫描不会关联外挂字幕文件，video.subtitle_languages 通常为空，
         因此"已有外挂字幕"必须由此参数显式传入，skip_existing 判断才可靠。
         """
+        # 等待计数按视频隔离：每部视频重新计数。
+        self._waited = {}
         videos = self.kernel.scan(Path(path).parent)
         target = next((v for v in videos if video_path(v) == path), None)
         if target is None:
@@ -211,10 +220,93 @@ class DownloadOrchestrator:
                 continue
             ok, reason = self.quota.is_available(name)
             if not ok:
-                self._log("provider_throttled", provider=name, reason=reason)
+                # 自建源因配额进入 WAITING 与熔断 THROTTLED 分开记账。
+                if self.quota.health(name).state == "WAITING":
+                    self._log("provider_waiting", provider=name,
+                              wait_seconds=int(self.quota.wait_remaining(name)))
+                else:
+                    self._log("provider_throttled", provider=name, reason=reason)
                 continue
             adapters.append(provider)
         return adapters
+
+    # ---------- 配额等待 ----------
+    def _rate_limit(self, provider_name: str) -> RateLimit:
+        return rate_limit_for(self.config.rate_limits, provider_name)
+
+    def _enter_wait(self, provider_name: str, exc: QuotaExceeded) -> float:
+        """把自建源置为等待，写决策日志，返回建议等待秒数。不调用 record_failure。"""
+        name = provider_name.lower()
+        limit = self._rate_limit(provider_name)
+        trigger = exc.trigger
+        if trigger == "local":
+            seconds = exc.retry_after if exc.retry_after is not None else float(limit.window_seconds)
+        else:
+            # upstream：有 retry_after 用它；否则按窗口 * 2^(连续命中-1)，上限 600。
+            hits = self.quota.note_upstream_hit(name)
+            if exc.retry_after is not None:
+                seconds = float(exc.retry_after)
+            else:
+                seconds = float(min(limit.window_seconds * (2 ** (hits - 1)), 600))
+        self.quota.enter_wait(name, seconds)
+        if trigger == "upstream":
+            # 上游报限流以站点为准，清空本地窗口。
+            self.quota.clear_window(name)
+        reason = str(exc)
+        if trigger == "upstream":
+            reason += "；本地限速高于站点实际配额，建议调低"
+        self._log("quota_wait", provider=name, trigger=trigger,
+                  wait_seconds=int(round(seconds)), reason=reason)
+        return seconds
+
+    def _finish_without_download(
+        self, path: str, lang_code: str, waiting_custom: list[str],
+        *, candidates: list[dict[str, Any]], candidate_records: list[Candidate],
+        score: int, reason: str, status: str,
+    ) -> DownloadOutcome:
+        """遍历候选仍无结果时，按方案 §5 顺序判定：等待 / quota_pending / 保持现状。"""
+        def pending(trigger: str, wait_seconds: float) -> DownloadOutcome:
+            self._log("quota_unprocessed", provider="", trigger=trigger,
+                      wait_seconds=int(round(wait_seconds)), reason=reason)
+            return DownloadOutcome(path, lang_code, "quota_pending", score=score,
+                                   reason=reason, candidates=candidates,
+                                   candidate_records=candidate_records)
+
+        if not self.config.quota_wait_enabled:
+            return DownloadOutcome(path, lang_code, "throttled", score=score,
+                                   reason=reason, candidates=candidates, candidate_records=candidate_records)
+
+        # 只收集「本应参与本次搜索、且处于等待」的自建源。
+        soonest = self.quota.waiting([n.lower() for n in waiting_custom])
+        if not soonest:
+            # 没有可等的源 → 按现状返回（throttled / no_candidate / below_threshold）。
+            return DownloadOutcome(path, lang_code, status, score=score,
+                                   reason=reason, candidates=candidates, candidate_records=candidate_records)
+
+        provider = min(soonest, key=lambda n: soonest[n])
+        remain = soonest[provider]
+        key = (path, provider)
+        if self._waited.get(key, 0) >= self.config.quota_wait_max_retries:
+            return pending("max_retries", remain)
+        if remain > self.config.quota_wait_max_seconds:
+            return pending("max_seconds", remain)
+
+        self._waited[key] = self._waited.get(key, 0) + 1
+        if self.wait_fn is None or not self.wait_fn(dict(soonest)):
+            return pending("max_seconds", remain)
+
+        # 等到恢复：写日志后重新执行搜索与下载。
+        self._log("quota_resumed", provider=provider, waited_seconds=int(round(remain)))
+        return self._download_one_language_from_path(path, lang_code)
+
+    def _download_one_language_from_path(self, path: str, lang_code: str) -> DownloadOutcome:
+        """等待恢复后按路径重建 Video 并重新走完整下载流程。"""
+        videos = self.kernel.scan(Path(path).parent)
+        target = next((v for v in videos if video_path(v) == path), None)
+        if target is None:
+            target = Video(path)
+        self.kernel.refine(target)
+        return self._download_one_language(target, lang_code)
 
     # ---------- 主流程 ----------
     def _download_one_language(self, video: Video, lang_code: str,
@@ -233,10 +325,21 @@ class DownloadOrchestrator:
             return DownloadOutcome(path, lang_code, "skipped_existing", reason="已有外挂字幕，按设置跳过")
 
         configured = self._providers_for()
+        # 本轮「本应参与搜索」的自建源名（含因等待被跳过的），供各等待判定点使用。
+        waiting_custom = [
+            n for n in configured
+            if n.lower() in self.custom_providers
+            and (not self.custom_providers[n.lower()].languages or lang_code in self.custom_providers[n.lower()].languages)
+        ]
         native_available = self._native_available(configured)
         custom_available = self._custom_available(configured, lang_code)
         if not native_available and not custom_available:
-            return DownloadOutcome(path, lang_code, "throttled", reason="没有可用 Provider（或均熔断/未配置凭证）")
+            # 全部源不可用：若只是自建源在等待，仍走等待判定；否则按现状 throttled。
+            return self._finish_without_download(
+                path, lang_code, waiting_custom,
+                candidates=[], candidate_records=[], score=0,
+                reason="没有可用 Provider（或均熔断/未配置凭证）", status="throttled",
+            )
 
         started = time.monotonic()
         searched: list[_ScoredCandidate] = []
@@ -291,6 +394,9 @@ class DownloadOrchestrator:
                     self.quota.record_usage(provider.name, "search")
                 self._log("provider_searched", provider=provider.name, lang=lang_code,
                           found=len(found), latency_ms=int((time.monotonic() - p_started) * 1000))
+            except QuotaExceeded as exc:
+                # 配额事件只进入等待，不计熔断失败数，也不写 provider_search_failed。
+                self._enter_wait(provider.name, exc)
             except ProviderError as exc:
                 tripped = self.quota.record_failure(provider.name, str(exc))
                 self._log("provider_search_failed", provider=provider.name, lang=lang_code,
@@ -308,71 +414,117 @@ class DownloadOrchestrator:
         # 4) 阈值判定 —— 不达标带出候选供人工挑选
         if not searched or searched[0].score < self.config.min_score:
             best = searched[0].score if searched else 0
+            status = "below_threshold" if searched else "no_candidate"
+            reason = f"最高分 {best} < 阈值 {self.config.min_score}"
             self._log("below_threshold", video=video.name, lang=lang_code, best=best,
                       threshold=self.config.min_score)
-            return DownloadOutcome(
-                path, lang_code, "below_threshold" if searched else "no_candidate",
-                score=best, reason=f"最高分 {best} < 阈值 {self.config.min_score}",
+            # 搜索阶段因等待被跳过 / 搜索中被拒 → 无达标候选时同样进入等待判定。
+            return self._finish_without_download(
+                path, lang_code, waiting_custom,
                 candidates=candidate_views, candidate_records=candidate_records,
+                score=best, reason=reason, status=status,
             )
 
-        # 选片策略：
-        # - score（评分优先，默认）：取评分最高的候选，与历史行为一致。
-        # - order（排序优先）：按字幕源页面顺序，取第一个达到最低评分的候选；
-        #   同一源内仍取最高分。阈值要求对所有模式一致生效。
-        best_item = searched[0]
+        # 选片顺序：只含达标候选（宁缺毋滥），顺序只决定尝试次序。
+        # - score：按分数降序（searched 已按分数降序）。
+        # - order：按字幕源页面顺序 (rank, -score) 升序。
+        qualified = [x for x in searched if x.score >= self.config.min_score]
         if self.config.selection_mode == "order":
             rank = self._provider_rank()
-            qualified = [x for x in searched if x.score >= self.config.min_score]
-            if qualified and rank:
-                best_item = min(
-                    qualified,
-                    key=lambda x: (rank.get(to_plugin_name(x.provider).lower(), len(rank)), -x.score),
-                )
-        # 两种选片模式都落 selection 行，决策日志据此标记真实采用的候选，
-        # 避免前端按最高分硬算导致排序优先模式下显示错来源。
-        self._log("selection", mode=self.config.selection_mode, provider=best_item.provider, score=best_item.score)
+            qualified.sort(key=lambda x: (rank.get(to_plugin_name(x.provider).lower(), len(rank)), -x.score))
+        else:
+            qualified.sort(key=lambda x: -x.score)
 
-        provider = best_item.provider
-        best_score = best_item.score
+        # 记录真实采用的候选（第一个尝试的达标候选），前端据此显示来源。
+        if qualified:
+            first = qualified[0]
+            self._log("selection", mode=self.config.selection_mode, provider=first.provider, score=first.score)
 
-        # 5) 限速检查（令牌桶）：未自带请求级限速的源统一走这里的下载级扣减。
-        #    provider 名归一化匹配配额条目，兼容原生源显示名与 UI 规范名的大小写/别名差异。
-        #    ASSRT 等自带请求级限速的源跳过此处（其内部每次请求已扣令牌）。
-        rate = rate_limit_for(self.config.rate_limits, provider)
-        if rate > 0 and normalize_provider_name(provider) not in SELF_RATE_LIMITED:
-            if not self.quota.acquire_token(provider, rate):
-                self._log("rate_limited", provider=provider, video=video.name)
-                return DownloadOutcome(path, lang_code, "throttled", provider=provider,
-                                       reason=f"{provider} 触发限速", candidates=candidate_views,
+        # 5) + 6) 按偏好顺序遍历达标候选，逐个做可用性/限速判定并下载。
+        # 任一候选失败或源进入等待，降级到下一个可用源的达标候选。
+        attempted: str | None = None  # 上一个尝试过的源，用于写 quota_fallback
+        for item in qualified:
+            name = item.provider
+            norm = normalize_provider_name(name)
+            is_custom = item.source == "custom"
+
+            # 下载前可用性判定。
+            ok, reason = self.quota.is_available(name)
+            if not ok:
+                if is_custom and self.quota.health(name).state == "WAITING":
+                    self._log("provider_waiting", provider=name,
+                              wait_seconds=int(self.quota.wait_remaining(name)))
+                else:
+                    self._log("provider_throttled", provider=name, reason=reason)
+                continue
+
+            # 下载前限速：原生源与未自带请求级限速的自建源走下载级滑动窗口扣减。
+            limit = self._rate_limit(name)
+            if limit.count > 0 and norm not in SELF_RATE_LIMITED:
+                allowed, wait = self.quota.try_acquire(name, limit)
+                if not allowed:
+                    if is_custom:
+                        self._log("rate_limited", provider=name, video=video.name)
+                        self._enter_wait(name, QuotaExceeded(
+                            f"{name} 触发限速", retry_after=wait, trigger="local"))
+                    else:
+                        self._log("rate_limited", provider=name, video=video.name)
+                    continue
+
+            # 降级日志：之前已有候选被选中过，现在换源。
+            if attempted is not None and attempted != name:
+                self._log("quota_fallback", from_provider=attempted, to_provider=name, score=item.score)
+            attempted = name
+
+            try:
+                if item.source == "native":
+                    saved_path = self._download_native(video, item)
+                else:
+                    saved_path = self._download_custom(video, item, lang_code)
+            except QuotaExceeded as exc:
+                if is_custom:
+                    # 自建下载配额超限：进入等待后降级到下一个候选；原生分支不动。
+                    self._enter_wait(name, exc)
+                    continue
+                tripped = self.quota.record_failure(name, str(exc))
+                self._log("download_failed", provider=name, video=video.name,
+                          error=str(exc), tripped=tripped)
+                return DownloadOutcome(path, lang_code, "failed", provider=name, score=item.score,
+                                       reason=f"下载失败: {exc}", candidates=candidate_views,
+                                       candidate_records=candidate_records)
+            except ProviderError as exc:
+                tripped = self.quota.record_failure(name, str(exc))
+                self._log("download_failed", provider=name, video=video.name, error=str(exc), tripped=tripped)
+                if is_custom:
+                    continue  # 自建真实故障换下一个达标候选
+                return DownloadOutcome(path, lang_code, "failed", provider=name, score=item.score,
+                                       reason=f"下载失败: {exc}", candidates=candidate_views,
+                                       candidate_records=candidate_records)
+            except Exception as exc:  # noqa: BLE001
+                self.quota.record_failure(name, str(exc))
+                self._log("download_failed", provider=name, video=video.name, error=str(exc))
+                if is_custom:
+                    continue
+                return DownloadOutcome(path, lang_code, "failed", provider=name, score=item.score,
+                                       reason=f"下载失败: {exc}", candidates=candidate_views,
                                        candidate_records=candidate_records)
 
-        # 6) 下载 + 落盘（按来源分派）
-        try:
-            if best_item.source == "native":
-                saved_path = self._download_native(video, best_item)
-            else:
-                saved_path = self._download_custom(video, best_item, lang_code)
-        except ProviderError as exc:
-            tripped = self.quota.record_failure(provider, str(exc))
-            self._log("download_failed", provider=provider, video=video.name, error=str(exc), tripped=tripped)
-            return DownloadOutcome(path, lang_code, "failed", provider=provider, score=best_score,
-                                   reason=f"下载失败: {exc}", candidates=candidate_views,
-                                   candidate_records=candidate_records)
-        except Exception as exc:  # noqa: BLE001
-            self.quota.record_failure(provider, str(exc))
-            self._log("download_failed", provider=provider, video=video.name, error=str(exc))
-            return DownloadOutcome(path, lang_code, "failed", provider=provider, score=best_score,
-                                   reason=f"下载失败: {exc}", candidates=candidate_views,
+            self.quota.record_success(name)
+            self.quota.record_usage(name, "download")
+            best_score = item.score
+            self._log("downloaded", video=video.name, lang=lang_code, provider=name,
+                      score=best_score, path=saved_path)
+            return DownloadOutcome(path, lang_code, "downloaded", provider=name, score=best_score,
+                                   subtitle_path=saved_path, candidates=candidate_views,
                                    candidate_records=candidate_records)
 
-        self.quota.record_success(provider)
-        self.quota.record_usage(provider, "download")
-        self._log("downloaded", video=video.name, lang=lang_code, provider=provider,
-                  score=best_score, path=saved_path)
-        return DownloadOutcome(path, lang_code, "downloaded", provider=provider, score=best_score,
-                               subtitle_path=saved_path, candidates=candidate_views,
-                               candidate_records=candidate_records)
+        # 遍历结束仍无成功：进入等待判定（含下载阶段刚进入等待的源）。
+        return self._finish_without_download(
+            path, lang_code, waiting_custom,
+            candidates=candidate_views, candidate_records=candidate_records,
+            score=qualified[0].score if qualified else 0,
+            reason="没有可用源的达标候选", status="throttled",
+        )
 
     def _download_native(self, video: Video, item: _ScoredCandidate) -> str:
         sub = item.subtitle
@@ -404,10 +556,20 @@ class DownloadOrchestrator:
 
     # ---------- 人工挑选：安装指定候选 ----------
     def install_candidate(self, video_path: str, language: str, candidate: Candidate) -> str:
-        """人工挑选后安装候选；跳过熔断检查以外的评分逻辑，直接下载。"""
+        """人工挑选后安装候选；跳过评分逻辑，直接下载。等待中的源不等待，直接冲突。"""
         provider = self.custom_providers.get(candidate.provider)
         if provider:
-            downloaded = provider.download(candidate)
+            ok, reason = self.quota.is_available(provider.name)
+            if not ok and self.quota.health(provider.name).state == "WAITING":
+                raise QuotaExceeded(
+                    f"{provider.name} 配额等待中",
+                    retry_after=self.quota.wait_remaining(provider.name), trigger="local",
+                )
+            try:
+                downloaded = provider.download(candidate)
+            except QuotaExceeded as exc:
+                self._enter_wait(provider.name, exc)
+                raise
             target = Path(video_path).parent / f"{Path(video_path).stem}.{language}{downloaded.ext}"
             target.write_bytes(downloaded.content)
             self.quota.record_success(provider.name)
