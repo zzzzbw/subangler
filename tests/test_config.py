@@ -195,3 +195,13 @@ def test_quota_wait_config_defaults():
     assert DEFAULTS["providers.quota_wait_max_seconds"].default == 600
     assert DEFAULTS["providers.quota_wait_max_retries"].value_type == "int"
     assert DEFAULTS["providers.quota_wait_max_retries"].default == 2
+
+
+def test_set_rejects_invalid_rate_limit(store):
+    """ConfigStore.set 直接写入非法配额时也抛 ConfigError（不依赖路由校验）。"""
+    before = store.get("providers.rate_limit")
+    with pytest.raises(ConfigError, match="字幕源 subdl 的配额非法"):
+        store.set("providers.rate_limit", {"subdl": -1})
+    assert store.get("providers.rate_limit") == before
+    with pytest.raises(ConfigError, match="必须是"):
+        store.set("providers.rate_limit", [1, 2, 3])

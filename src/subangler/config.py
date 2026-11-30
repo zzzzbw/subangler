@@ -366,6 +366,19 @@ class ConfigStore:
             return value
         raise ConfigError(f"未知配置类型: {value_type}")
 
+    @staticmethod
+    def _validate(key: str, coerced: Any) -> None:
+        """写入校验：目前只约束有结构要求的配额表，避免非法值让下游 500。"""
+        if key != "providers.rate_limit":
+            return
+        if not isinstance(coerced, dict):
+            raise ConfigError("providers.rate_limit 必须是 {字幕源: 配额} 对象")
+        for name, value in coerced.items():
+            try:
+                _parse_rate_limit(value)
+            except ValueError as exc:
+                raise ConfigError(f"字幕源 {name} 的配额非法: {exc}") from exc
+
     def mask(self, key: str, value: Any) -> Any:
         entry = DEFAULTS.get(key)
         sensitive = entry.sensitive if entry else _is_sensitive(key)
@@ -414,6 +427,7 @@ class ConfigStore:
             raise ConfigError(f"未知配置项: {key}")
         sensitive = entry.sensitive if encrypt is None else encrypt
         coerced = self._coerce(value, entry.value_type)
+        self._validate(key, coerced)
         stored = self.encrypt(str(coerced)) if sensitive and coerced not in (None, "") else coerced
         stored_json = json.dumps(stored, ensure_ascii=False)
 

@@ -387,3 +387,24 @@ def test_reset_health_clears_waiting(api_env):
     assert r.status_code == 200
     assert r.json()["state"] == "OK" and r.json()["wait_until"] is None
     assert quota.health("assrt").wait_until is None
+
+
+def test_patch_config_rejects_invalid_rate_limits(api_env):
+    """设置页的通用 JSON 写入也必须校验配额，非法值返回 400 且不落库。"""
+    from subangler.config import get_config_store
+
+    client, db, video_id, cand_id = api_env
+    store = get_config_store()
+    store.set("providers.rate_limit", {"assrt": 5})
+    before = store.get("providers.rate_limit")
+
+    for bad in ({"assrt": -1}, {"subdl": "abc"},
+                {"subdl": {"count": 3, "window_seconds": 0}}):
+        r = client.patch("/api/config", json={"values": {"providers.rate_limit": bad}})
+        assert r.status_code == 400, r.text
+        assert store.get("providers.rate_limit") == before
+
+    r = client.patch("/api/config", json={"values": {
+        "providers.rate_limit": {"subdl": {"count": 3, "window_seconds": 3600}}}})
+    assert r.status_code == 200, r.text
+    assert client.get("/api/providers").status_code == 200
