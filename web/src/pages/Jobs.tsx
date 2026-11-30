@@ -378,11 +378,27 @@ function decisionReason(d: AnnotatedDecision, minScore: number): string {
   // 配额等待相关步骤走专用文案：通用 humanizeReason 会把含「配额」的原文
   // 统一改写成「稍后自动重试」，与「超出上限不续跑」的实际语义不符。
   switch (d.step) {
-    case 'quota_wait': return d.provider ? `等待 ${d.provider} 配额恢复` : '进入配额等待'
+    case 'quota_wait': {
+      const extra = d.candidates as { wait_seconds?: number } | null
+      if (!d.provider) return '进入配额等待'
+      return extra?.wait_seconds != null
+        ? `等待 ${d.provider} 配额恢复，约 ${extra.wait_seconds} 秒（实时倒计时见「字幕源」页）`
+        : `等待 ${d.provider} 配额恢复`
+    }
     case 'provider_waiting': return d.provider ? `跳过等待中的 ${d.provider}` : '跳过等待中的源'
     case 'quota_resumed': return d.provider ? `${d.provider} 配额恢复，继续处理` : '配额恢复，继续处理'
-    case 'quota_fallback': return '换用其他源的达标候选'
-    case 'quota_unprocessed': return '配额等待超出上限，本轮未处理（可稍后重新下载）'
+    case 'quota_fallback': {
+      const extra = d.candidates as { from_provider?: string; to_provider?: string } | null
+      return extra?.from_provider && extra?.to_provider
+        ? `由 ${extra.from_provider} 换用 ${extra.to_provider} 的达标候选`
+        : '换用其他源的达标候选'
+    }
+    case 'quota_unprocessed': {
+      const extra = d.candidates as { trigger?: string; wait_seconds?: number } | null
+      if (extra?.trigger === 'max_retries') return '同一视频对该源的等待次数已达上限，本轮未处理'
+      if (extra?.trigger === 'max_seconds') return `需等待约 ${extra.wait_seconds ?? 0} 秒，超过单次等待上限，本轮未处理`
+      return '配额等待超出上限，本轮未处理（可稍后重新下载）'
+    }
   }
   if (d.reason) return humanizeReason(d.reason)
   switch (d.step) {

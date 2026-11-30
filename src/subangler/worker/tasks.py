@@ -28,6 +28,15 @@ logger = logging.getLogger(__name__)
 
 ProgressCB = Callable[[int, str], None]
 
+# 配额等待相关 step 的附加字段：落库到 candidate_json，供任务页决策日志展示。
+_EXTRA_FIELDS: dict[str, tuple[str, ...]] = {
+    "quota_wait": ("trigger", "wait_seconds"),
+    "provider_waiting": ("wait_seconds",),
+    "quota_resumed": ("waited_seconds",),
+    "quota_fallback": ("from_provider", "to_provider"),
+    "quota_unprocessed": ("trigger", "wait_seconds"),
+}
+
 
 @dataclass
 class TaskContext:
@@ -89,6 +98,8 @@ class TaskContext:
                     candidates = {"found": record["found"]}
                 if candidates is None and record.get("mode") is not None:
                     candidates = {"mode": record["mode"]}
+                if candidates is None and record.get("step") in _EXTRA_FIELDS:
+                    candidates = {k: record[k] for k in _EXTRA_FIELDS[record["step"]] if k in record}
                 session.add(DecisionLog(
                     job_id=record.get("job_id"),
                     video_id=record.get("video_id"),

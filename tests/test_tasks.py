@@ -454,3 +454,27 @@ def test_minute_quota_many_videos_does_not_create_jobs(ctx):
         after = session.execute(select(Job.id)).scalars().all()
     assert before == after
     assert result["total"] == 4 and result["quota_pending"] == 4
+
+
+def test_quota_wait_fields_land_in_decision_log(ctx):
+    """配额等待的附加字段（等待秒数/触发方、换源链路）落库，供任务页展示。"""
+    orch = ctx.orchestrator()
+    orch._log("quota_wait", provider="assrt", trigger="local", wait_seconds=42, reason="等待")
+    orch._log("quota_fallback", from_provider="assrt", to_provider="subdl", score=80)
+
+    with ctx.SessionLocal() as session:
+        rows = session.execute(select(DecisionLog).order_by(DecisionLog.id)).scalars().all()
+    wait = [r for r in rows if r.step == "quota_wait"][-1]
+    assert json.loads(wait.candidate_json or "{}") == {"trigger": "local", "wait_seconds": 42}
+    fallback = [r for r in rows if r.step == "quota_fallback"][-1]
+    assert json.loads(fallback.candidate_json or "{}") == {
+        "from_provider": "assrt", "to_provider": "subdl"}
+
+
+def test_decision_log_keeps_candidates_over_extra_fields(ctx):
+    """带候选列表的日志不被附加字段覆盖（scored 等步骤仍展示候选评分）。"""
+    orch = ctx.orchestrator()
+    orch._log("quota_wait", candidates=[{"provider": "assrt"}], wait_seconds=99)
+    with ctx.SessionLocal() as session:
+        row = session.execute(select(DecisionLog).order_by(DecisionLog.id.desc())).scalars().first()
+    assert json.loads(row.candidate_json) == [{"provider": "assrt"}]
