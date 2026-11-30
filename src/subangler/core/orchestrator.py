@@ -239,13 +239,19 @@ class DownloadOrchestrator:
         name = provider_name.lower()
         limit = self._rate_limit(provider_name)
         trigger = exc.trigger
+        anomalous_hint = False
         if trigger == "local":
             seconds = exc.retry_after if exc.retry_after is not None else float(limit.window_seconds)
         else:
             # upstream：有 retry_after 用它；否则按窗口 * 2^(连续命中-1)，上限 600。
             hits = self.quota.note_upstream_hit(name)
-            if exc.retry_after is not None:
-                seconds = float(exc.retry_after)
+            hint = exc.retry_after
+            if hint is not None and float(hint) > 7 * 86400:
+                # 站点给的等待值异常（例如把毫秒当秒），忽略，避免把源锁死数周。
+                anomalous_hint = True
+                hint = None
+            if hint is not None:
+                seconds = float(hint)
             else:
                 seconds = float(min(limit.window_seconds * (2 ** (hits - 1)), 600))
         self.quota.enter_wait(name, seconds)
@@ -255,6 +261,8 @@ class DownloadOrchestrator:
         reason = str(exc)
         if trigger == "upstream":
             reason += "；本地限速高于站点实际配额，建议调低"
+            if anomalous_hint:
+                reason += "；站点返回的等待时长异常，已忽略"
         self._log("quota_wait", provider=name, trigger=trigger,
                   wait_seconds=int(round(seconds)), reason=reason)
         return seconds

@@ -15,6 +15,7 @@ from __future__ import annotations
 import io
 import logging
 import re
+import time
 import zipfile
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -92,6 +93,25 @@ def parse_retry_after(value: str | None) -> float | None:
         return max(0.0, remaining)
     except (TypeError, ValueError, OverflowError):
         return None
+
+
+def parse_reset_hint(value: str | None, now: float | None = None) -> float | None:
+    """解析限流响应头：秒数、Unix 时间戳或 HTTP-date，返回剩余秒数。
+
+    SubDL 的 x-ratelimit-reset 两种写法都出现过：纯数字秒数或 Unix 时间戳。
+    纯数字大于 10 亿视为时间戳；其余交给 parse_retry_after 处理。
+    """
+    if not value:
+        return None
+    raw = str(value).strip()
+    try:
+        number = float(raw)
+    except ValueError:
+        return parse_retry_after(raw)
+    if number > 1_000_000_000:
+        current = time.time() if now is None else now
+        return max(0.0, number - current)
+    return parse_retry_after(raw)
 
 
 @dataclass

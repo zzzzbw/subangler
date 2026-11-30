@@ -701,3 +701,18 @@ def test_quota_wait_disabled_keeps_legacy_throttled(quota, tmp_path):
     assert result.status == "throttled"
     wait_fn.assert_not_called()
     assert quota.health("subdl").fail_count == 0
+
+
+def test_absurd_upstream_wait_is_ignored(quota, tmp_path):
+    """上游给出超过 7 天的等待值 → 忽略，按窗口翻倍，避免锁死数十年。"""
+    from subangler.core.provider_base import QuotaExceeded
+
+    kernel = _custom_kernel(str(tmp_path / "sh.mkv"))
+    logs: list[dict] = []
+    cfg = OrchestratorConfig(languages=["zh"], providers=["subdl"], min_score=60)
+    orch = DownloadOrchestrator(cfg, kernel, quota, on_decision=logs.append)
+    seconds = orch._enter_wait("subdl", QuotaExceeded(
+        "x", retry_after=10 ** 9, trigger="upstream"))
+    assert seconds <= 600
+    assert quota.wait_remaining("subdl") <= 600
+    assert any("站点返回的等待时长异常，已忽略" in (r.get("reason") or "") for r in logs)

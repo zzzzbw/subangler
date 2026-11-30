@@ -455,3 +455,44 @@ def test_parse_retry_after_http_date():
     assert parse_retry_after("15") == 15
     assert parse_retry_after("not-a-date") is None
     assert parse_retry_after(None) is None
+
+
+def test_parse_reset_hint_unix_timestamp():
+    """x-ratelimit-reset 的 Unix 时间戳写法按「距现在多少秒」解析。"""
+    import time
+
+    from subangler.core.provider_base import parse_reset_hint
+
+    now = time.time()
+    got = parse_reset_hint(str(int(now) + 30), now=now)
+    assert 29 < got <= 31
+
+
+def test_parse_reset_hint_seconds_and_http_date():
+    """秒数原样解析；HTTP-date 走 parse_retry_after 分支。"""
+    import time
+    from datetime import datetime, timedelta, timezone
+    from email.utils import format_datetime
+
+    from subangler.core.provider_base import parse_reset_hint
+
+    now = time.time()
+    assert parse_reset_hint("30", now=now) == 30
+    future = format_datetime(datetime.now(timezone.utc) + timedelta(seconds=90))
+    assert 80 <= (parse_reset_hint(future, now=now) or 0) <= 90
+    assert parse_reset_hint(None) is None
+
+
+def test_subdl_429_reset_timestamp():
+    """SubDL 429 的 x-ratelimit-reset 是时间戳时，不产生数十亿秒的等待。"""
+    import time
+
+    value = str(int(time.time()) + 30)
+    client = httpx.Client(transport=httpx.MockTransport(
+        lambda _: httpx.Response(429, headers={"x-ratelimit-reset": value})))
+    provider = SubdlProvider("key-123", client=client)
+    with pytest.raises(QuotaExceeded) as exc:
+        provider.search(SAMPLE_VIDEO, "zh")
+    assert exc.value.trigger == "upstream"
+    assert 29 < (exc.value.retry_after or 0) <= 31
+    client.close()

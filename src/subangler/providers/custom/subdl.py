@@ -24,6 +24,7 @@ from ...core.provider_base import (
     QuotaExceeded,
     ScoredClientMixin,
     extract_subtitle_from_archive,
+    parse_reset_hint,
     parse_retry_after,
 )
 from ...core.quota import QuotaManager
@@ -55,10 +56,10 @@ class SubdlProvider(ProviderAdapter, ScoredClientMixin):
 
     @staticmethod
     def _rate_limit_retry_after(resp: httpx.Response) -> float | None:
-        """优先 x-ratelimit-reset（秒数或 Unix 时间戳），其次 Retry-After。"""
+        """优先 x-ratelimit-reset（秒数 / Unix 时间戳 / HTTP-date），其次 Retry-After。"""
         reset = resp.headers.get("x-ratelimit-reset")
         if reset:
-            value = parse_retry_after(reset)
+            value = parse_reset_hint(reset)
             if value is not None:
                 return value
         return parse_retry_after(resp.headers.get("Retry-After"))
