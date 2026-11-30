@@ -24,6 +24,7 @@ from ...core.provider_base import (
     QuotaExceeded,
     ScoredClientMixin,
     extract_subtitle_from_archive,
+    parse_retry_after,
 )
 from ...core.quota import QuotaManager
 
@@ -52,13 +53,26 @@ class SubdlProvider(ProviderAdapter, ScoredClientMixin):
             raise ProviderError("SubDL API Key 未配置")
         return {"Authorization": f"Bearer {self.api_key}"}
 
+    @staticmethod
+    def _rate_limit_retry_after(resp: httpx.Response) -> float | None:
+        """优先 x-ratelimit-reset（秒数或 Unix 时间戳），其次 Retry-After。"""
+        reset = resp.headers.get("x-ratelimit-reset")
+        if reset:
+            value = parse_retry_after(reset)
+            if value is not None:
+                return value
+        return parse_retry_after(resp.headers.get("Retry-After"))
+
     def _request(self, path: str, params: dict[str, Any] | None = None) -> httpx.Response:
         try:
             resp = self._client.get(f"{self.base_url}{path}", params=params, headers=self._headers())
         except httpx.HTTPError as exc:
             raise ProviderError(f"SubDL 网络错误: {exc}") from exc
         if resp.status_code == 429:
-            raise QuotaExceeded("SubDL HTTP 429 配额超限")
+            raise QuotaExceeded(
+                "SubDL HTTP 429 配额超限",
+                retry_after=self._rate_limit_retry_after(resp), trigger="upstream",
+            )
         if resp.status_code == 401 or resp.status_code == 403:
             raise ProviderError(f"SubDL API Key 无效 ({resp.status_code})")
         if resp.status_code >= 500:
@@ -75,7 +89,8 @@ class SubdlProvider(ProviderAdapter, ScoredClientMixin):
         if err:
             code = err.get("code", "") if isinstance(err, dict) else str(err)
             if "quota" in str(code).lower():
-                raise QuotaExceeded(f"SubDL 配额超限: {code}")
+                # 站点配额码出现在 _payload 时拿不到响应头，retry_after 由编排层按窗口翻倍决定。
+                raise QuotaExceeded(f"SubDL 配额超限: {code}", trigger="upstream")
             raise ProviderError(f"SubDL 错误: {code}")
         return data
 

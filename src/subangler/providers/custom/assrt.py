@@ -20,6 +20,7 @@ from typing import Any
 import httpx
 from guessit import guessit
 
+from ...config import RateLimit
 from ...core.provider_base import (
     SUBTITLE_EXTENSIONS,
     Candidate,
@@ -30,6 +31,7 @@ from ...core.provider_base import (
     QuotaExceeded,
     ScoredClientMixin,
     first_episode,
+    parse_retry_after,
     video_query,
 )
 from ...core.quota import QuotaManager
@@ -61,30 +63,38 @@ class AssrtProvider(ProviderAdapter, ScoredClientMixin):
         token: str,
         base_url: str = "https://api.assrt.net",
         quota: QuotaManager | None = None,
-        rate_limit: int = 20,
+        rate_limit: RateLimit | None = None,
         timeout: float = 20.0,
         client: httpx.Client | None = None,
     ):
         self.token = token.strip()
         self.base_url = base_url.rstrip("/")
         self.quota = quota
-        self.rate_limit = rate_limit
+        self.rate_limit = rate_limit or RateLimit(20, 60)
         self._init_client(timeout, client)
 
     def _request(self, path: str, params: dict[str, Any]) -> dict[str, Any]:
         if not self.token:
             raise ProviderError("ASSRT token 未配置")
-        # ASSRT 官方配额是请求级（20 次/分钟，token 与 IP 共享），因此在这里按请求扣令牌。
+        # ASSRT 官方配额是请求级（20 次/分钟，token 与 IP 共享），因此在这里按滑动窗口计数。
         # 编排层对 ASSRT 跳过下载级扣减（见 orchestrator 的 SELF_RATE_LIMITED），避免双重扣减。
-        if self.quota and not self.quota.acquire_token(self.name, self.rate_limit):
-            raise QuotaExceeded(f"ASSRT 本地限速 {self.rate_limit}/分钟")
+        if self.quota:
+            ok, wait = self.quota.try_acquire(self.name, self.rate_limit)
+            if not ok:
+                raise QuotaExceeded(
+                    f"ASSRT 本地限速 {self.rate_limit.count} 次/{self.rate_limit.window_seconds} 秒",
+                    retry_after=wait, trigger="local",
+                )
         payload = {"token": self.token, **params}
         try:
             resp = self._client.get(f"{self.base_url}{path}", params=payload)
         except httpx.HTTPError as exc:
             raise ProviderError(f"ASSRT 网络错误: {exc}") from exc
         if resp.status_code == 429:
-            raise QuotaExceeded("ASSRT HTTP 429 配额超限")
+            raise QuotaExceeded(
+                "ASSRT HTTP 429 配额超限",
+                retry_after=parse_retry_after(resp.headers.get("Retry-After")), trigger="upstream",
+            )
         if resp.status_code >= 500:
             raise ProviderError(f"ASSRT 服务端错误 {resp.status_code}")
         try:
@@ -94,7 +104,7 @@ class AssrtProvider(ProviderAdapter, ScoredClientMixin):
         status = data.get("status", 0)
         if status != 0:
             if status == 30900:
-                raise QuotaExceeded("ASSRT API 配额超限 (30900)")
+                raise QuotaExceeded("ASSRT API 配额超限 (30900)", trigger="upstream")
             if status in (20001, 1):
                 raise ProviderError(f"ASSRT token 无效 (status={status})")
             raise ProviderError(f"ASSRT 错误 status={status}")
