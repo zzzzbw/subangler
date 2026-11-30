@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import json
 import logging
+import math
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -44,20 +46,29 @@ class TaskContext:
         self.engine.dispose()
         self.quota.engine.dispose()
 
-    def orchestrator(self, progress: ProgressCB | None = None, job_id: int | None = None) -> DownloadOrchestrator:
+    def orchestrator(self, progress: ProgressCB | None = None, job_id: int | None = None,
+                     wait_fn: Callable[[dict[str, float]], bool] | None = None) -> DownloadOrchestrator:
         store = self.config_store
         enabled = list(store.get("providers.enabled") or [])
+
+        def _int_cfg(key: str, default: int) -> int:
+            raw = store.get(key)
+            return default if raw in (None, "") else int(raw)
+
         # 系统固定为单中文：只跑中文轮，不请求英文、不产生英文字幕与英文日志。
         # 历史英文字幕文件保留不动，状态仍按"有字幕"处理。
         cfg = OrchestratorConfig(
             languages=["zh"],
-            min_score=60 if store.get("providers.min_score") in (None, "") else int(store.get("providers.min_score")),
+            min_score=_int_cfg("providers.min_score", 60),
             providers=enabled,
             selection_mode=str(store.get("providers.selection_mode") or "score"),
             provider_order=list(store.get("providers.priority") or []),
             skip_existing=bool(store.get("output.skip_existing")),
             single_file=False,
             rate_limits=dict(store.get("providers.rate_limit") or {}),
+            quota_wait_enabled=bool(store.get("providers.quota_wait_enabled")),
+            quota_wait_max_seconds=_int_cfg("providers.quota_wait_max_seconds", 600),
+            quota_wait_max_retries=_int_cfg("providers.quota_wait_max_retries", 2),
         )
         configs: dict[str, Any] = {}
         api_key = store.get_secret("credentials.opensubtitles_api_key")
@@ -100,6 +111,7 @@ class TaskContext:
             custom_providers=custom,
             on_progress=progress,
             job_id=job_id,
+            wait_fn=wait_fn,
         )
 
 
@@ -154,6 +166,9 @@ def _outcome_reason(outcome: DownloadOutcome) -> str:
         return f"最高分 {outcome.score or 0} 低于阈值，未自动采用"
     if outcome.status == "throttled":
         return f"字幕源限流或熔断，已跳过：{outcome.reason}" if outcome.reason else "字幕源限流或熔断，已跳过"
+    if outcome.status == "quota_pending":
+        base = "配额等待超出上限，本轮未处理（视频仍为缺字幕，可稍后重新下载）"
+        return f"{base}：{outcome.reason}" if outcome.reason else base
     if outcome.status == "failed":
         return f"下载失败：{outcome.reason}" if outcome.reason else "下载失败"
     return outcome.reason or outcome.status
@@ -222,19 +237,39 @@ def run_scan_library(ctx: TaskContext, library_id: int, job_id: int | None = Non
 
 def run_download_batch(ctx: TaskContext, video_ids: list[int], languages: list[str] | None = None,
                        job_id: int | None = None, progress: ProgressCB | None = None) -> dict[str, Any]:
-    orch = ctx.orchestrator(progress, job_id=job_id)
+    with ctx.SessionLocal() as session:
+        videos = [session.get(Video, vid) for vid in video_ids]
+        videos = [v for v in videos if v]
+    total = len(videos)
+    current_pct = [0]
+
+    def wait_fn(soonest: dict[str, float]) -> bool:
+        """原地分片等待自建源配额恢复；每片 <= 5 秒，醒来判定 is_available。"""
+        if not soonest:
+            return False
+        deadline = time.monotonic() + max(soonest.values())
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return True  # 到点交给编排层重新判定
+            slice_sec = min(5.0, remaining)
+            source = min(soonest, key=lambda n: soonest[n])
+            if progress:
+                progress(current_pct[0], f"等待 {source} 配额恢复，约 {math.ceil(remaining)} 秒")
+            time.sleep(slice_sec)
+            if any(ctx.quota.is_available(n)[0] for n in soonest):
+                return True
+
+    orch = ctx.orchestrator(progress, job_id=job_id, wait_fn=wait_fn)
     # 系统固定为单中文：忽略调用方传入的语言列表，始终只下载中文。
     orch.config.languages = ["zh"]
 
     outcomes: list[DownloadOutcome] = []
-    with ctx.SessionLocal() as session:
-        videos = [session.get(Video, vid) for vid in video_ids]
-        videos = [v for v in videos if v]
 
-    total = len(videos)
     for idx, video in enumerate(videos):
+        current_pct[0] = int(idx / max(total, 1) * 100)
         if progress:
-            progress(int(idx / max(total, 1) * 100), f" downloading {video.path}")
+            progress(current_pct[0], f" downloading {video.path}")
         # "已有外挂字幕"以数据库 Subtitle 表为准：下载阶段 Subliminal 单视频扫描
         # 不会把同名字幕文件关联到 Video，video.subtitle_languages 通常为空。
         with ctx.SessionLocal() as session:
@@ -255,6 +290,7 @@ def run_download_batch(ctx: TaskContext, video_ids: list[int], languages: list[s
                 got_subtitle = True
             elif outcome.status in ("failed", "throttled", "no_candidate", "below_threshold"):
                 has_error = True
+            # quota_pending 不计失败，视频状态保持不变。
             _job_log(ctx, job_id, "download_result", _outcome_reason(outcome), {
                 "video_path": outcome.video_path,
                 "language": outcome.language,
@@ -323,10 +359,12 @@ def run_download_batch(ctx: TaskContext, video_ids: list[int], languages: list[s
 
     downloaded = sum(o.status == "downloaded" for o in outcomes)
     failed = sum(o.status in ("failed", "throttled") for o in outcomes)
+    pending = sum(o.status == "quota_pending" for o in outcomes)
     summary = {
         "total": total,
         "downloaded": downloaded,
         "failed": failed,
+        "quota_pending": pending,
         "outcomes": [
             {
                 "video_path": o.video_path, "language": o.language, "status": o.status,
@@ -337,12 +375,20 @@ def run_download_batch(ctx: TaskContext, video_ids: list[int], languages: list[s
         ],
     }
     if job_id:
-        state = "SUCCESS" if failed == 0 else ("PARTIAL" if downloaded > 0 else "FAILED")
+        if failed > 0:
+            state = "PARTIAL" if downloaded > 0 else "FAILED"
+            error_code = "PARTIAL_FAILURE"
+        elif pending > 0:
+            # 即使一个都没下载，配额未处理也不是 FAILED。
+            state, error_code = "PARTIAL", "QUOTA_PENDING"
+        else:
+            state, error_code = "SUCCESS", None
         summary_text = f"下载完成：成功 {downloaded} 个，失败 {failed} 个"
+        if pending > 0:
+            summary_text += f"，配额未处理 {pending} 个（这些视频仍是缺字幕，可稍后重新下载）"
         _job_log(ctx, job_id, "download_summary", summary_text,
-                 {"total": total, "downloaded": downloaded, "failed": failed})
-        # error_message 只承载真正的异常信息；成功任务的统计值走决策日志，不显示成红色报错。
+                 {"total": total, "downloaded": downloaded, "failed": failed, "quota_pending": pending})
         set_job_state(ctx, job_id, state, 100,
-                      error_code=None if failed == 0 else "PARTIAL_FAILURE",
+                      error_code=error_code,
                       error_message=None if state == "SUCCESS" else summary_text)
     return summary
