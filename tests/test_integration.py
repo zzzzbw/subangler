@@ -304,28 +304,86 @@ def test_provider_rate_limit_setting(api_env):
     from subangler.config import get_config_store
 
     store = get_config_store()
-    # 未配置时 ASSRT 看板回显官方默认 20，与工厂实际行为一致。
+    # 未配置时 ASSRT 看板回显官方默认 20 次/60 秒，并标注为默认值。
     store.set("providers.rate_limit", {}, operator="test")
     assrt = next(i for i in client.get("/api/providers").json()["items"] if i["name"] == "assrt")
-    assert assrt["rate_limit"] == 20
+    assert assrt["rate_limit"] == {"count": 20, "window_seconds": 60, "is_default": True}
+    assert "wait_until" in assrt
 
-    # 设置一个正数
+    # 设置一个正数（整数写法 = 60 秒窗口）
     r = client.patch("/api/providers/assrt", json={"rate_limit": 8})
     assert r.status_code == 200
     assert store.get("providers.rate_limit")["assrt"] == 8
-
-    # 看板接口回显该值
-    items = client.get("/api/providers").json()["items"]
-    assrt = next(i for i in items if i["name"] == "assrt")
-    assert assrt["rate_limit"] == 8
+    assrt = next(i for i in client.get("/api/providers").json()["items"] if i["name"] == "assrt")
+    assert assrt["rate_limit"] == {"count": 8, "window_seconds": 60, "is_default": False}
 
     # 设为 0 → 显式存 0（不限速），不会被默认配额兜底回 20
     r = client.patch("/api/providers/assrt", json={"rate_limit": 0})
     assert r.status_code == 200
     assert store.get("providers.rate_limit")["assrt"] == 0
     assrt = next(i for i in client.get("/api/providers").json()["items"] if i["name"] == "assrt")
-    assert assrt["rate_limit"] == 0
+    assert assrt["rate_limit"] == {"count": 0, "window_seconds": 60, "is_default": False}
 
     # 负数 → 400
     r = client.patch("/api/providers/assrt", json={"rate_limit": -1})
     assert r.status_code == 400
+
+
+def test_patch_rate_limit_object_form(api_env):
+    """PATCH 对象写法 {count, window_seconds} 保存并回读。"""
+    from subangler.config import get_config_store
+    client, db, video_id, cand_id = api_env
+    r = client.patch("/api/providers/assrt", json={
+        "rate_limit": {"count": 3, "window_seconds": 3600}})
+    assert r.status_code == 200, r.text
+    assert get_config_store().get("providers.rate_limit")["assrt"] == {"count": 3, "window_seconds": 3600}
+    assrt = next(i for i in client.get("/api/providers").json()["items"] if i["name"] == "assrt")
+    assert assrt["rate_limit"] == {"count": 3, "window_seconds": 3600, "is_default": False}
+
+
+@pytest.mark.parametrize("payload", [
+    {"rate_limit": {"count": -1}},
+    {"rate_limit": {"count": 2, "window_seconds": 0}},
+    {"rate_limit": {"count": "3"}},
+    {"rate_limit": True},
+])
+def test_patch_rate_limit_invalid_returns_400(api_env, payload):
+    """非法配额写法返回 400，且不改配置。"""
+    from subangler.config import get_config_store
+    client, db, video_id, cand_id = api_env
+    before = get_config_store().get("providers.rate_limit")
+    r = client.patch("/api/providers/assrt", json=payload)
+    assert r.status_code == 400
+    assert get_config_store().get("providers.rate_limit") == before
+
+
+def test_install_candidate_on_waiting_source_returns_409(api_env):
+    """人工安装遇到等待中的自建源 → 409 且带 retry_after。"""
+    from subangler.config import get_config_store
+    from subangler.core.quota import QuotaManager
+
+    client, db, video_id, cand_id = api_env
+    get_config_store().set("credentials.assrt_token", "token-123")
+    quota = QuotaManager(str(db))
+    quota.enter_wait("assrt", 90)
+    r = client.post(f"/api/candidates/{cand_id}/install", json={
+        "video_id": video_id, "language": "zh"})
+    assert r.status_code == 409
+    detail = r.json()["detail"]
+    assert "配额等待" in detail["message"]
+    assert 80 <= detail["retry_after"] <= 90
+
+
+def test_reset_health_clears_waiting(api_env):
+    """手动解除等待也清掉 wait_until，字幕源看板同步显示 OK。"""
+    from subangler.core.quota import QuotaManager
+
+    client, db, video_id, cand_id = api_env
+    quota = QuotaManager(str(db))
+    quota.enter_wait("assrt", 600)
+    waiting = next(i for i in client.get("/api/providers").json()["items"] if i["name"] == "assrt")
+    assert waiting["state"] == "WAITING" and waiting["wait_until"]
+    r = client.post("/api/providers/assrt/reset-health")
+    assert r.status_code == 200
+    assert r.json()["state"] == "OK" and r.json()["wait_until"] is None
+    assert quota.health("assrt").wait_until is None

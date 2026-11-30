@@ -444,7 +444,260 @@ def test_self_limited_provider_skips_download_level_token(quota, tmp_path):
             languages=["zh"], providers=[name], min_score=60, rate_limits={name: 5},
         )
         orch = DownloadOrchestrator(cfg, kernel, quota, custom_providers={name: FakeProvider(name)})
-        quota.acquire_token = MagicMock(return_value=True)
+        # 滑动窗口下，非自带限速的源在下载级调用 try_acquire；ASSRT 自带请求级限速跳过。
+        quota.try_acquire = MagicMock(return_value=(True, 0.0))
         results = orch.download_video(str(path))
         assert results[0].status == "downloaded", results[0].reason
-        assert quota.acquire_token.call_count == expected_calls, name
+        assert quota.try_acquire.call_count == expected_calls, name
+
+
+# ---------------- 配额等待与降级链 ----------------
+
+def _custom(name: str, score: int = 90, search_error: Exception | None = None,
+            download_error: Exception | None = None):
+    """构造最小自建适配器：搜索/下载异常只触发一次，便于模拟恢复。"""
+    from subangler.core.provider_base import Candidate, DownloadedSubtitle
+
+    provider = MagicMock()
+    provider.name = name
+    provider.languages = frozenset({"zh"})
+    state = {"search": search_error, "download": download_error}
+
+    def search(video, lang):
+        if state["search"] is not None:
+            err, state["search"] = state["search"], None
+            raise err
+        return [Candidate(provider=name, external_id=f"{name}-1", language=lang,
+                          release_name="show", score=score)]
+
+    def download(cand):
+        if state["download"] is not None:
+            err, state["download"] = state["download"], None
+            raise err
+        return DownloadedSubtitle(content=b"subtitle", ext=".srt")
+
+    provider.search.side_effect = search
+    provider.download.side_effect = download
+    provider._set_search_error = lambda err: state.__setitem__("search", err)
+    return provider
+
+
+def _custom_kernel(path: str):
+    video = make_video(path)
+    kernel = MagicMock()
+    kernel.scan.return_value = [video]
+    kernel.refine.return_value = video
+    return kernel
+
+
+def test_order_mode_skips_waiting_source_then_uses_it_after_recovery(quota, tmp_path):
+    """排序优先：首位等待 → 用第二位；恢复后下一部视频用回首位。"""
+    kernel = _custom_kernel(str(tmp_path / "sh.mkv"))
+    assrt, subdl = _custom("assrt"), _custom("subdl", score=80)
+    logs: list[dict] = []
+    cfg = OrchestratorConfig(
+        languages=["zh"], providers=["subdl", "assrt"], min_score=60,
+        selection_mode="order", provider_order=["assrt", "subdl"],
+    )
+    orch = DownloadOrchestrator(cfg, kernel, quota,
+                                custom_providers={"assrt": assrt, "subdl": subdl},
+                                on_decision=logs.append)
+    quota.enter_wait("assrt", 60)
+    first = orch.download_video(str(tmp_path / "sh.mkv"))[0]
+    assert first.status == "downloaded" and first.provider == "subdl"
+    assert any(r.get("step") == "provider_waiting" and r.get("provider") == "assrt" for r in logs)
+    quota.reset_health("assrt")
+    second = orch.download_video(str(tmp_path / "sh.mkv"))[0]
+    assert second.status == "downloaded" and second.provider == "assrt"
+
+
+def test_score_mode_does_not_search_waiting_source(quota, tmp_path):
+    """评分优先：等待中的源不参与搜索，恢复后重新参与评分。"""
+    kernel = _custom_kernel(str(tmp_path / "sh.mkv"))
+    assrt, subdl = _custom("assrt", score=95), _custom("subdl", score=70)
+    cfg = OrchestratorConfig(
+        languages=["zh"], providers=["subdl", "assrt"], min_score=60,
+    )
+    orch = DownloadOrchestrator(cfg, kernel, quota,
+                                custom_providers={"assrt": assrt, "subdl": subdl})
+    quota.enter_wait("assrt", 60)
+    first = orch.download_video(str(tmp_path / "sh.mkv"))[0]
+    assert first.provider == "subdl" and first.score == 70
+    quota.reset_health("assrt")
+    second = orch.download_video(str(tmp_path / "sh.mkv"))[0]
+    assert second.provider == "assrt" and second.score == 95
+
+
+def test_custom_quota_fallback_to_next_qualified(quota, tmp_path):
+    """自建下载抛配额异常 → 换用下一达标候选，不计熔断失败。"""
+    from subangler.core.provider_base import QuotaExceeded
+
+    kernel = _custom_kernel(str(tmp_path / "sh.mkv"))
+    first = _custom("first", score=90, download_error=QuotaExceeded("quota", retry_after=30, trigger="upstream"))
+    second = _custom("second", score=80)
+    logs: list[dict] = []
+    failure = MagicMock(wraps=quota.record_failure)
+    quota.record_failure = failure
+    cfg = OrchestratorConfig(languages=["zh"], providers=["first", "second"], min_score=60)
+    orch = DownloadOrchestrator(cfg, kernel, quota,
+                                custom_providers={"first": first, "second": second},
+                                on_decision=logs.append)
+    result = orch.download_video(str(tmp_path / "sh.mkv"))[0]
+    assert result.status == "downloaded" and result.provider == "second"
+    assert any(r.get("step") == "quota_wait" for r in logs)
+    assert any(r.get("step") == "quota_fallback" for r in logs)
+    failure.assert_not_called()
+
+
+def test_custom_fallback_never_uses_below_threshold(quota, tmp_path):
+    """降级只在达标候选里进行；不达标的源不会被拿来兜底。"""
+    from subangler.core.provider_base import QuotaExceeded
+
+    kernel = _custom_kernel(str(tmp_path / "sh.mkv"))
+    first = _custom("first", score=90, download_error=QuotaExceeded("quota", retry_after=30, trigger="upstream"))
+    low = _custom("low", score=40)
+    cfg = OrchestratorConfig(languages=["zh"], providers=["first", "low"], min_score=60)
+    orch = DownloadOrchestrator(cfg, kernel, quota,
+                                custom_providers={"first": first, "low": low})
+    result = orch.download_video(str(tmp_path / "sh.mkv"))[0]
+    assert result.status == "quota_pending"
+    assert any(c["provider"] == "low" for c in result.candidates)
+    low.download.assert_not_called()
+
+
+def test_native_throttled_does_not_wait(quota, tmp_path):
+    """原生源下载前限速被拒：状态保持 OK、无 wait_until、不触发等待。"""
+    video = make_video("/media/show.mkv")
+    sub = make_sub(provider="opensubtitles")
+    kernel = _scored_kernel(video, {sub: 90}, {"sub": sub})
+    wait_fn = MagicMock(return_value=True)
+    logs: list[dict] = []
+    cfg = OrchestratorConfig(
+        languages=["en"], providers=["opensubtitles"], min_score=60,
+        rate_limits={"opensubtitles": 1},
+    )
+    orch = DownloadOrchestrator(cfg, kernel, quota, on_decision=logs.append, wait_fn=wait_fn)
+    assert orch.download_video("/media/show.mkv")[0].status == "downloaded"
+    second = orch.download_video("/media/show.mkv")[0]
+    assert second.status == "throttled"
+    assert any(r.get("step") == "rate_limited" for r in logs)
+    wait_fn.assert_not_called()
+    h = quota.health("opensubtitles")
+    assert h.state == "OK" and h.wait_until is None
+
+
+def test_native_download_failure_still_records_failure(quota, tmp_path):
+    """原生源真实下载失败仍走原熔断记账，不被配额等待机制改变。"""
+    video = make_video("/media/show.mkv")
+    sub = make_sub(provider="opensubtitles")
+    kernel = _scored_kernel(video, {sub: 90}, {"sub": sub})
+    kernel.download.side_effect = RuntimeError("network down")
+    failure = MagicMock(wraps=quota.record_failure)
+    quota.record_failure = failure
+    cfg = OrchestratorConfig(languages=["en"], providers=["opensubtitles"], min_score=60)
+    orch = DownloadOrchestrator(cfg, kernel, quota, wait_fn=MagicMock(return_value=True))
+    result = orch.download_video("/media/show.mkv")[0]
+    assert result.status == "failed"
+    failure.assert_called_once()
+
+
+def test_search_stage_quota_waits_then_downloads(quota, tmp_path):
+    """搜索阶段被拒且无达标候选 → 等待后重新搜索并下载成功。"""
+    from subangler.core.provider_base import QuotaExceeded
+
+    kernel = _custom_kernel(str(tmp_path / "sh.mkv"))
+    source = _custom("subdl", search_error=QuotaExceeded("quota", retry_after=30, trigger="local"))
+    logs: list[dict] = []
+    wait_fn = MagicMock(side_effect=lambda soonest: (quota.reset_health("subdl"), True)[1])
+    cfg = OrchestratorConfig(languages=["zh"], providers=["subdl"], min_score=60)
+    orch = DownloadOrchestrator(cfg, kernel, quota, custom_providers={"subdl": source},
+                                on_decision=logs.append, wait_fn=wait_fn)
+    result = orch.download_video(str(tmp_path / "sh.mkv"))[0]
+    assert result.status == "downloaded"
+    wait_fn.assert_called_once()
+    assert set(wait_fn.call_args.args[0]) == {"subdl"}
+    steps = [r.get("step") for r in logs]
+    assert "quota_wait" in steps and "quota_resumed" in steps
+    assert quota.health("subdl").fail_count == 0
+
+
+def test_wait_fn_false_returns_quota_pending(quota, tmp_path):
+    """wait_fn 判定不再等待（False）→ quota_pending，候选保留。"""
+    from subangler.core.provider_base import QuotaExceeded
+
+    kernel = _custom_kernel(str(tmp_path / "sh.mkv"))
+    source = _custom("subdl", score=90, download_error=QuotaExceeded("quota", retry_after=30, trigger="local"))
+    cfg = OrchestratorConfig(languages=["zh"], providers=["subdl"], min_score=60)
+    orch = DownloadOrchestrator(cfg, kernel, quota, custom_providers={"subdl": source},
+                                wait_fn=MagicMock(return_value=False))
+    result = orch.download_video(str(tmp_path / "sh.mkv"))[0]
+    assert result.status == "quota_pending"
+    assert any(c["provider"] == "subdl" for c in result.candidates)
+
+
+def test_max_wait_seconds_returns_quota_pending(quota, tmp_path):
+    """单次恢复时间超过上限 → 不调用 wait_fn，quota_pending 且保留候选。"""
+    from subangler.core.provider_base import QuotaExceeded
+
+    kernel = _custom_kernel(str(tmp_path / "sh.mkv"))
+    source = _custom("subdl", score=90,
+                     download_error=QuotaExceeded("quota", retry_after=3600, trigger="upstream"))
+    wait_fn = MagicMock(return_value=True)
+    cfg = OrchestratorConfig(languages=["zh"], providers=["subdl"], min_score=60,
+                             quota_wait_max_seconds=600)
+    orch = DownloadOrchestrator(cfg, kernel, quota, custom_providers={"subdl": source},
+                                wait_fn=wait_fn)
+    result = orch.download_video(str(tmp_path / "sh.mkv"))[0]
+    assert result.status == "quota_pending"
+    assert any(c["provider"] == "subdl" for c in result.candidates)
+    wait_fn.assert_not_called()
+
+
+def test_max_retries_third_wait_returns_quota_pending(quota, tmp_path):
+    """同视频同源等待 2 次上限：第 3 次不再调用 wait_fn，直接 quota_pending。"""
+    from subangler.core.provider_base import QuotaExceeded
+
+    kernel = _custom_kernel(str(tmp_path / "sh.mkv"))
+    source = _custom("subdl")
+    source.search.side_effect = lambda v, lang: (_ for _ in ()).throw(
+        QuotaExceeded("quota", retry_after=30, trigger="local"))
+    wait_fn = MagicMock(return_value=True)  # 不真正恢复，触发递归上的次数上限
+    cfg = OrchestratorConfig(languages=["zh"], providers=["subdl"], min_score=60,
+                             quota_wait_max_retries=2)
+    orch = DownloadOrchestrator(cfg, kernel, quota, custom_providers={"subdl": source},
+                                wait_fn=wait_fn)
+    result = orch.download_video(str(tmp_path / "sh.mkv"))[0]
+    assert result.status == "quota_pending"
+    assert wait_fn.call_count == 2
+
+
+def test_wait_count_is_isolated_per_video(quota, tmp_path):
+    """等待计数按视频隔离：上一部视频等过一次不影响下一部。"""
+    from subangler.core.provider_base import QuotaExceeded
+
+    kernel = _custom_kernel(str(tmp_path / "sh.mkv"))
+    source = _custom("subdl", search_error=QuotaExceeded("quota", retry_after=30, trigger="local"))
+    wait_fn = MagicMock(side_effect=lambda soonest: (quota.reset_health("subdl"), True)[1])
+    cfg = OrchestratorConfig(languages=["zh"], providers=["subdl"], min_score=60)
+    orch = DownloadOrchestrator(cfg, kernel, quota, custom_providers={"subdl": source},
+                                wait_fn=wait_fn)
+    assert orch.download_video(str(tmp_path / "sh.mkv"))[0].status == "downloaded"
+    source._set_search_error(QuotaExceeded("quota", retry_after=30, trigger="local"))
+    assert orch.download_video(str(tmp_path / "sh.mkv"))[0].status == "downloaded"
+    assert wait_fn.call_count == 2
+
+
+def test_quota_wait_disabled_keeps_legacy_throttled(quota, tmp_path):
+    """关闭配额等待 → 等待中的源仍按旧行为直接 throttled，不调 wait_fn。"""
+    kernel = _custom_kernel(str(tmp_path / "sh.mkv"))
+    source = _custom("subdl")
+    wait_fn = MagicMock(return_value=True)
+    cfg = OrchestratorConfig(languages=["zh"], providers=["subdl"], min_score=60,
+                             quota_wait_enabled=False)
+    orch = DownloadOrchestrator(cfg, kernel, quota, custom_providers={"subdl": source},
+                                wait_fn=wait_fn)
+    quota.enter_wait("subdl", 60)
+    result = orch.download_video(str(tmp_path / "sh.mkv"))[0]
+    assert result.status == "throttled"
+    wait_fn.assert_not_called()
+    assert quota.health("subdl").fail_count == 0

@@ -9,6 +9,7 @@ import pytest
 
 from subangler.config import (
     DEFAULT_RATE_LIMITS,
+    DEFAULTS,
     ConfigError,
     ConfigStore,
     RateLimit,
@@ -167,3 +168,30 @@ def test_unknown_key_raises(store):
         store.get("does.not.exist")
     with pytest.raises(ConfigError):
         store.set("does.not.exist", "x")
+
+
+def test_rate_limit_object_form_and_alias():
+    """对象写法 {count, window_seconds} 生效，别名大小写/分隔符仍能命中。"""
+    limits = {"OpenSubtitles.com": {"count": 3, "window_seconds": 3600}}
+    assert rate_limit_for(limits, "opensubtitles-com") == RateLimit(3, 3600)
+    assert rate_limit_for({"assrt": {"count": 5, "window_seconds": 900}}, "ASSRT") == RateLimit(5, 900)
+    # 对象缺 window_seconds 时按 60 秒处理
+    assert rate_limit_for({"subdl": {"count": 4}}, "subdl") == RateLimit(4, 60)
+
+
+@pytest.mark.parametrize("bad", [-1, {"count": -1}, {"count": 2, "window_seconds": 0},
+                                {"count": 2, "window_seconds": -5}, True, "3"])
+def test_rate_limit_invalid_values_raise(bad):
+    """非法配额值抛 ValueError，调用方据此给用户报 400，不静默按不限速处理。"""
+    with pytest.raises(ValueError):
+        rate_limit_for({"subdl": bad}, "subdl")
+
+
+def test_quota_wait_config_defaults():
+    """三个配额等待配置键的默认值与类型（设置页按普通 bool/int 字段渲染）。"""
+    assert DEFAULTS["providers.quota_wait_enabled"].value_type == "bool"
+    assert DEFAULTS["providers.quota_wait_enabled"].default is True
+    assert DEFAULTS["providers.quota_wait_max_seconds"].value_type == "int"
+    assert DEFAULTS["providers.quota_wait_max_seconds"].default == 600
+    assert DEFAULTS["providers.quota_wait_max_retries"].value_type == "int"
+    assert DEFAULTS["providers.quota_wait_max_retries"].default == 2

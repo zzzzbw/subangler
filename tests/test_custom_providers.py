@@ -51,16 +51,22 @@ def test_assrt_factory_rate_limit_semantics(tmp_path):
     store.set("credentials.assrt_token", "token-12345")
     quota = QuotaManager(str(tmp_path / "app.db"))
 
-    # 未配置 → 默认 20/分钟
-    assert build_custom_provider("assrt", store, quota).rate_limit == 20
+    from subangler.config import RateLimit
+
+    # 未配置 → 默认 20 次/60 秒
+    assert build_custom_provider("assrt", store, quota).rate_limit == RateLimit(20, 60)
 
     # 显式 0 → 不限速（不能被 `or 20` 覆盖）
     store.set("providers.rate_limit", {"assrt": 0})
-    assert build_custom_provider("assrt", store, quota).rate_limit == 0
+    assert build_custom_provider("assrt", store, quota).rate_limit == RateLimit(0, 60)
 
-    # 正值 → 按设置生效
+    # 正值整数 → 60 秒窗口
     store.set("providers.rate_limit", {"assrt": 8})
-    assert build_custom_provider("assrt", store, quota).rate_limit == 8
+    assert build_custom_provider("assrt", store, quota).rate_limit == RateLimit(8, 60)
+
+    # 对象写法 → 自定义窗口
+    store.set("providers.rate_limit", {"assrt": {"count": 3, "window_seconds": 3600}})
+    assert build_custom_provider("assrt", store, quota).rate_limit == RateLimit(3, 3600)
 
 
 def test_factory_uses_configured_timeout(tmp_path):
@@ -368,3 +374,84 @@ def test_zimuku_domain_external():
     provider.search(SAMPLE_VIDEO, "zh")
     assert calls and calls[0].startswith("https://zimuku.example.com/search")
     client.close()
+
+
+# ---------------- 配额等待：上游信号与本地判定 ----------------
+
+def test_assrt_local_rate_limit_trigger(tmp_path):
+    """ASSRT 请求级滑动窗口用尽 → QuotaExceeded(trigger='local') 并带等待秒数。"""
+    from subangler.config import RateLimit
+    from subangler.core.quota import QuotaManager
+
+    data = json.loads(fixture("assrt_search.json"))
+    client = httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(200, json=data)))
+    quota = QuotaManager(str(tmp_path / "q.db"))
+    provider = AssrtProvider("test-token", client=client, quota=quota, rate_limit=RateLimit(1, 60))
+    assert len(provider.search(SAMPLE_VIDEO, "zh")) > 0
+    with pytest.raises(QuotaExceeded) as exc:
+        provider.search(SAMPLE_VIDEO, "zh")
+    assert exc.value.trigger == "local"
+    assert exc.value.retry_after is not None and 50 <= exc.value.retry_after <= 60
+    client.close()
+
+
+def test_assrt_429_upstream_retry_after():
+    """ASSRT HTTP 429 的 Retry-After 原样带出，trigger=upstream。"""
+    client = httpx.Client(transport=httpx.MockTransport(
+        lambda _: httpx.Response(429, headers={"Retry-After": "42"})))
+    provider = AssrtProvider("test-token", client=client)
+    with pytest.raises(QuotaExceeded) as exc:
+        provider.search(SAMPLE_VIDEO, "zh")
+    assert exc.value.trigger == "upstream"
+    assert exc.value.retry_after == 42
+    client.close()
+
+
+def test_assrt_30900_upstream_without_retry_after():
+    """ASSRT status=30900 是上游配额码，无 Retry-After，由编排层按窗口决定等待。"""
+    client = httpx.Client(transport=httpx.MockTransport(
+        lambda _: httpx.Response(200, json={"status": 30900})))
+    provider = AssrtProvider("test-token", client=client)
+    with pytest.raises(QuotaExceeded) as exc:
+        provider.search(SAMPLE_VIDEO, "zh")
+    assert exc.value.trigger == "upstream"
+    assert exc.value.retry_after is None
+    client.close()
+
+
+def test_subdl_429_uses_x_ratelimit_reset():
+    """SubDL 429 优先读 x-ratelimit-reset（秒数），trigger=upstream。"""
+    client = httpx.Client(transport=httpx.MockTransport(
+        lambda _: httpx.Response(429, headers={"x-ratelimit-reset": "30"})))
+    provider = SubdlProvider("key-123", client=client)
+    with pytest.raises(QuotaExceeded) as exc:
+        provider.search(SAMPLE_VIDEO, "zh")
+    assert exc.value.trigger == "upstream"
+    assert exc.value.retry_after == 30
+    client.close()
+
+
+def test_subdl_payload_quota_code():
+    """SubDL body 的 error.code 含 quota → QuotaExceeded，非普通 ProviderError。"""
+    client = httpx.Client(transport=httpx.MockTransport(
+        lambda _: httpx.Response(200, json={"error": {"code": "quota_exceeded"}})))
+    provider = SubdlProvider("key-123", client=client)
+    with pytest.raises(QuotaExceeded) as exc:
+        provider.search(SAMPLE_VIDEO, "zh")
+    assert exc.value.trigger == "upstream"
+    assert exc.value.retry_after is None
+    client.close()
+
+
+def test_parse_retry_after_http_date():
+    """Retry-After 支持 HTTP-date 与纯秒数；非法值返回 None。"""
+    from datetime import datetime, timedelta, timezone
+    from email.utils import format_datetime
+
+    from subangler.core.provider_base import parse_retry_after
+
+    future = format_datetime(datetime.now(timezone.utc) + timedelta(seconds=90))
+    assert 80 <= (parse_retry_after(future) or 0) <= 90
+    assert parse_retry_after("15") == 15
+    assert parse_retry_after("not-a-date") is None
+    assert parse_retry_after(None) is None

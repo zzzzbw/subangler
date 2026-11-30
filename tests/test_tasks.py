@@ -308,3 +308,149 @@ def test_decision_log_persists_language(ctx):
     with ctx.SessionLocal() as session:
         row = session.execute(select(DecisionLog)).scalar_one()
         assert row.language == "zh"
+
+
+# ---------------- 配额等待（任务层） ----------------
+def _make_videos(ctx, paths):
+    """同一媒体库下批量建视频，避免重复插入 root_path 触发唯一约束。"""
+    with ctx.SessionLocal() as session:
+        lib = session.execute(select(MediaLibrary)).scalars().first()
+        if lib is None:
+            lib = MediaLibrary(root_path="/media", name="TV")
+            session.add(lib); session.flush()
+        ids = []
+        for path in paths:
+            video = Video(library_id=lib.id, path=path, status="scanned")
+            session.add(video); session.flush()
+            ids.append(video.id)
+        session.commit()
+        return ids
+
+
+def _make_job(ctx):
+    with ctx.SessionLocal() as session:
+        job = Job(type="download_batch", payload_json="{}", state="RUNNING")
+        session.add(job)
+        session.commit()
+        return job.id
+
+
+def test_wait_fn_slices_and_reports_progress(ctx, monkeypatch):
+    """wait_fn 每片不超过 5 秒，并把「等待 … 配额恢复」进度文案交给 progress。"""
+    from types import SimpleNamespace
+
+    vid = _make_one_video(ctx)
+    clock = [0.0]
+    sleeps: list[float] = []
+
+    def fake_sleep(seconds):
+        sleeps.append(seconds)
+        clock[0] += seconds
+
+    monkeypatch.setattr("subangler.worker.tasks.time", SimpleNamespace(
+        monotonic=lambda: clock[0], sleep=fake_sleep))
+    captured: dict = {}
+
+    with patch.object(ctx, "orchestrator") as factory:
+        orch = MagicMock()
+        orch.download_video.return_value = []
+        factory.return_value = orch
+        run_download_batch(ctx, [vid], progress=lambda pct, msg: captured.setdefault("msgs", []).append((pct, msg)))
+        wait_fn = factory.call_args.kwargs["wait_fn"]
+
+    with patch.object(ctx.quota, "is_available", return_value=(False, "")):
+        assert wait_fn({"assrt": 12.0}) is True
+    assert sleeps == [5.0, 5.0, 2.0]
+    assert all(s <= 5 for s in sleeps)
+    assert any("等待 assrt 配额恢复" in msg for _, msg in captured["msgs"])
+    assert any("约 12 秒" in msg for _, msg in captured["msgs"])
+
+
+def test_quota_pending_keeps_video_status_and_partial_job(ctx):
+    """配额未处理：视频仍是缺字幕，任务 PARTIAL + QUOTA_PENDING，不标字幕异常。"""
+    vid = _make_one_video(ctx)
+    job_id = _make_job(ctx)
+    with patch.object(ctx, "orchestrator") as factory:
+        orch = MagicMock()
+        orch.download_video.return_value = [DownloadOutcome(
+            video_path="/media/a.mkv", language="zh", status="quota_pending",
+            reason="没有可用源的达标候选")]
+        factory.return_value = orch
+        result = run_download_batch(ctx, [vid], job_id=job_id)
+
+    assert result["quota_pending"] == 1
+    with ctx.SessionLocal() as session:
+        assert session.get(Video, vid).status == "scanned"
+        job = session.get(Job, job_id)
+        assert (job.state, job.error_code) == ("PARTIAL", "QUOTA_PENDING")
+        assert "配额未处理 1" in (job.error_message or "")
+        logs = session.execute(select(DecisionLog).order_by(DecisionLog.id)).scalars().all()
+        assert any("配额等待超出上限" in (row.reason or "") for row in logs)
+
+
+def test_mixed_downloaded_and_pending_is_partial(ctx):
+    """有成功也有配额未处理：任务 PARTIAL，摘要同时显示两项统计。"""
+    vids = _make_videos(ctx, [f"/media/a{i}.mkv" for i in range(2)])
+    job_id = _make_job(ctx)
+    with patch.object(ctx, "orchestrator") as factory:
+        orch = MagicMock()
+        orch.download_video.side_effect = [
+            [DownloadOutcome(video_path=v, language="zh", status="downloaded",
+                             provider="fake", subtitle_path=f"{v}.zh.srt")] if i == 0
+            else [DownloadOutcome(video_path=v, language="zh", status="quota_pending")]
+            for i, v in enumerate(["/media/a0.mkv", "/media/a1.mkv"])
+        ]
+        factory.return_value = orch
+        result = run_download_batch(ctx, vids, job_id=job_id)
+
+    assert result["downloaded"] == 1 and result["quota_pending"] == 1
+    with ctx.SessionLocal() as session:
+        job = session.get(Job, job_id)
+        assert job.state == "PARTIAL"
+        assert "成功 1 个" in (job.error_message or "") and "配额未处理 1" in (job.error_message or "")
+
+
+def test_all_throttled_does_not_wait(ctx):
+    """全部熔断按旧行为失败；空等待集合直接返回 False，不产生等待。"""
+    vid = _make_one_video(ctx)
+    job_id = _make_job(ctx)
+    with patch.object(ctx, "orchestrator") as factory:
+        orch = MagicMock()
+        orch.download_video.return_value = [DownloadOutcome(
+            video_path="/media/a.mkv", language="zh", status="throttled", reason="熔断")]
+        factory.return_value = orch
+        result = run_download_batch(ctx, [vid], job_id=job_id)
+        wait_fn = factory.call_args.kwargs["wait_fn"]
+    assert result["failed"] == 1 and result["quota_pending"] == 0
+    assert wait_fn({}) is False
+    with ctx.SessionLocal() as session:
+        assert session.get(Job, job_id).state == "FAILED"
+
+
+def test_orchestrator_reads_quota_wait_config(ctx):
+    """三个配额等待配置键由任务层读取并传给编排层，关闭开关生效。"""
+    ctx.config_store.set("providers.quota_wait_enabled", False)
+    ctx.config_store.set("providers.quota_wait_max_seconds", 120)
+    ctx.config_store.set("providers.quota_wait_max_retries", 4)
+    cfg = ctx.orchestrator().config
+    assert cfg.quota_wait_enabled is False
+    assert cfg.quota_wait_max_seconds == 120
+    assert cfg.quota_wait_max_retries == 4
+
+
+def test_minute_quota_many_videos_does_not_create_jobs(ctx):
+    """分钟级配额反复等待仍在同一任务内处理完，不新建任务、不改 job 表行数。"""
+    vids = _make_videos(ctx, [f"/media/b{i}.mkv" for i in range(4)])
+    job_id = _make_job(ctx)
+    with ctx.SessionLocal() as session:
+        before = session.execute(select(Job.id)).scalars().all()
+    with patch.object(ctx, "orchestrator") as factory:
+        orch = MagicMock()
+        orch.download_video.return_value = [DownloadOutcome(
+            video_path="/media/b0.mkv", language="zh", status="quota_pending")]
+        factory.return_value = orch
+        result = run_download_batch(ctx, vids, job_id=job_id)
+    with ctx.SessionLocal() as session:
+        after = session.execute(select(Job.id)).scalars().all()
+    assert before == after
+    assert result["total"] == 4 and result["quota_pending"] == 4

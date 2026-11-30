@@ -139,7 +139,8 @@ class ProviderUpdate(BaseModel):
     enabled: bool | None = None
     priority: int | None = None
     # 配额：整数 N（60 秒窗口）或 {"count": N, "window_seconds": W}；None 表示不修改。
-    rate_limit: int | dict | None = None
+    # 用 Any 而非 int | dict：Pydantic 会把 true 强转成 1，绕过下方对 bool 的显式拦截。
+    rate_limit: Any | None = None
 
 
 @router.patch("/{name}")
