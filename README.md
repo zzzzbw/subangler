@@ -22,7 +22,8 @@
 
 - 字幕源顺序在字幕源页拖拽设置（存于 `providers.priority`）。
 - 选片策略：`评分优先`（默认）取评分最高者；`排序优先`按源顺序取第一个达到最低评分的候选（同源内仍取最高分）。两种模式都必须满足 `providers.min_score`（默认 60），不达标的候选进入人工挑选。
-- 配额上限（各源请求数/分钟，ASSRT 默认 20）只控制请求频率；熔断是另一套机制：连续失败 3 次 → 冷却 120 分钟。
+- 配额上限支持「窗口内 N 次」（默认 60 秒窗口，ASSRT 默认 20）与自定义窗口两种写法，`0` 表示不限速；只控制请求频率，与熔断是两套机制：连续失败 3 次 → 冷却 120 分钟。
+- **配额等待（仅自建源）**：配额用尽后进入「配额等待」并倒计时，到点自动恢复；超过单次 600 秒或同视频同源 2 次上限则记「配额未处理」，视频仍是缺字幕，可稍后手动重发。原生源不参与等待。
 
 ## 字幕源与凭证
 
@@ -42,7 +43,7 @@
 | `src/subangler/main.py` | FastAPI 装配、鉴权中间件、SPA 托管、`lifespan` 拉起 Worker 与 Scheduler 线程 |
 | `src/subangler/config.py` | 配置中心 `ConfigStore`：`DEFAULTS` 注册表、加密、掩码、审计、限速默认表 |
 | `src/subangler/auth.py` / `doctor.py` / `cli.py` | 鉴权；自检与 Provider 探测；`serve` / `doctor` 命令 |
-| `src/subangler/core/` | `models.py` 表结构；`orchestrator.py` 下载编排；`provider_base.py` Provider 抽象与评分器；`quota.py` 记账/限速/熔断；`subliminal_adapter.py` **唯一** Subliminal 调用点 |
+| `src/subangler/core/` | `models.py` 表结构；`orchestrator.py` 下载编排；`provider_base.py` Provider 抽象与评分器；`quota.py` 记账/滑动窗口限速/配额等待/熔断；`subliminal_adapter.py` **唯一** Subliminal 调用点 |
 | `src/subangler/providers/custom/` | `factory.py` + `assrt.py` / `subdl.py` / `zimuku.py` |
 | `src/subangler/api/routes/` | `auth` `config` `libraries` `videos` `jobs` `candidates` `providers` `health` |
 | `src/subangler/worker/` | `tasks.py` 扫描/下载任务实现；`runner.py` 消费任务；`scheduler.py` 定时扫描 |
@@ -82,7 +83,7 @@ docker compose -f docker-compose.nas.yml up -d
 ## 测试与验证
 
 ```bash
-python -m pytest -q                 # 177 个测试，全部离线
+python -m pytest -q                 # 226 个测试，全部离线
 bash scripts/verify_m0.sh           # 编译 + 单测 + doctor + 冒烟
 python scripts/verify_m2.py         # 看板 / 候选 / 人工安装 / 启停（TestClient）
 python scripts/verify_m3.py         # SPA 路由 / 静态资源 / 鉴权门禁（子进程）

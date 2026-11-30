@@ -4,6 +4,14 @@
 任务分组：P0 安全与冒烟（T01–T03）、P1 配置与硬编码（T04–T09）、P1 缺陷修复（T10–T15）、
 P2 去重与清理（T16–T23）、P3 文档同步。
 
+## Unreleased（配额等待重试）
+
+- 自建源（ASSRT / SubDL / Zimuku）配额用尽不再等价熔断：本地滑动窗口判定或上游限流信号（`QuotaExceeded`）让源进入 `WAITING`，写 `provider_health.wait_until`，到点自动恢复；配额事件不计失败数，熔断仅处理真实故障。原生源行为不变。
+- 等待超限返回 `quota_pending`（视频状态不变、不标异常、不自动续跑），任务 `PARTIAL` + `error_code=QUOTA_PENDING`；两次上限为单次 600 秒、同视频同源 2 次。等待期间在达标候选内降级到其他可用源。
+- 新增配置键：`providers.quota_wait_enabled`（true）、`providers.quota_wait_max_seconds`（600）、`providers.quota_wait_max_retries`（2）。`providers.rate_limit` 兼容旧的整数写法，新增 `{count, window_seconds}` 对象写法（`0` 仍为不限速）。
+- 新增字幕源状态 `WAITING`、5 种决策日志步骤与任务页/详情页/总览页的中文展示；人工安装遇到等待中的源返回 409；「解除熔断」按钮同时解除配额等待。
+- 测试由 177 增至 226 个；Q12 同时修正布尔值 `rate_limit` 被 Pydantic 转成整数绕过校验的问题。
+
 ## P0 · 安全与冒烟
 
 - **T01** 界面验证脚本 `web/ui_verify.mjs` 改为从 `UI_VERIFY_PASSWORD` / `UI_VERIFY_USERNAME` 读取凭证，不再硬编码密码；`web/package.json` 声明 `playwright-core` 依赖。
