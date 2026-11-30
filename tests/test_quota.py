@@ -75,6 +75,23 @@ def test_all_health(quota):
     assert any(i["provider"] == "p7" for i in items)
 
 
+def test_all_health_wait_until_has_utc_marker(quota):
+    """all_health 的 wait_until 是 naive UTC，输出必须带 Z，前端才不会多算时区偏移。"""
+    quota.enter_wait("p7", 60)
+    item = next(i for i in quota.all_health() if i["provider"] == "p7")
+    assert item["wait_until"].endswith("Z")
+    # 去掉标记后仍是可解析的 UTC 时间
+    assert item["wait_until"][:-1] == quota.health("p7").wait_until.isoformat()
+
+
+def test_all_health_cooldown_until_has_utc_marker(quota):
+    """熔断冷却时间同样带 Z（基线已有偏移问题，一并修正）。"""
+    for _ in range(3):
+        quota.record_failure("p7")
+    item = next(i for i in quota.all_health() if i["provider"] == "p7")
+    assert item["cooldown_until"].endswith("Z")
+
+
 def test_sliding_window_long_window(quota, monkeypatch):
     """长窗口 {count:3, window_seconds:3600}：第 4 次被拒，建议等待约 1 小时。"""
     from types import SimpleNamespace

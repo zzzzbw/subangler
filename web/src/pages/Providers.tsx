@@ -385,8 +385,13 @@ function draftFromRateLimit(rl: { count: number; window_seconds: number }): Rate
   const unit = unitFromSeconds(rl.window_seconds || 60)
   return { count: String(rl.count ?? 0), window: String(windowInUnit(rl.window_seconds || 60, unit)), unit }
 }
+function parseUtc(iso: string): number {
+  // 后端的值是 naive UTC。新接口已带 Z；兼容旧接口返回的不带标记的值。
+  const marked = /(?:Z|[+-]\d{2}:\d{2})$/.test(iso) ? iso : `${iso}Z`
+  return new Date(marked).getTime()
+}
 function countdown(iso: string): number {
-  const remain = Math.ceil((new Date(iso).getTime() - Date.now()) / 1000)
+  const remain = Math.ceil((parseUtc(iso) - Date.now()) / 1000)
   return Math.max(0, remain)
 }
 function stateLabel(s: string): string {
@@ -394,5 +399,5 @@ function stateLabel(s: string): string {
   return map[s] || s
 }
 function formatTime(iso: string): string {
-  try { return new Date(iso).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) } catch { return iso }
+  try { return new Date(parseUtc(iso)).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) } catch { return iso }
 }

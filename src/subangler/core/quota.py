@@ -237,8 +237,8 @@ class QuotaManager:
                 "provider": r.provider,
                 "state": r.state,
                 "fail_count": r.fail_count,
-                "cooldown_until": r.cooldown_until.isoformat() if r.cooldown_until else None,
-                "wait_until": r.wait_until.isoformat() if r.wait_until else None,
+                "cooldown_until": r.cooldown_until.isoformat() + "Z" if r.cooldown_until else None,
+                "wait_until": r.wait_until.isoformat() + "Z" if r.wait_until else None,
                 "last_check": r.last_check.isoformat() if r.last_check else None,
             }
             for r in rows
