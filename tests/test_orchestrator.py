@@ -780,3 +780,47 @@ def test_fallback_logged_when_native_throttled_before_download(quota, tmp_path):
     assert any(r.get("step") == "quota_fallback"
                and r.get("from_provider") == "opensubtitles"
                and r.get("to_provider") == "subdl" for r in logs)
+
+
+def test_download_quota_wait_reuses_candidates_without_research(quota, tmp_path):
+    """下载阶段限流→等待恢复后复用已搜索候选重试，不再重新搜索（避免二次吃满配额）。"""
+    from subangler.core.provider_base import QuotaExceeded
+
+    path = str(tmp_path / "sh.mkv")
+    kernel = _custom_kernel(path)
+    # 下载第一次抛配额异常，之后成功；搜索始终成功。
+    source = _custom("subdl", download_error=QuotaExceeded("quota", retry_after=30, trigger="local"))
+    logs: list[dict] = []
+    wait_fn = MagicMock(side_effect=lambda soonest: (quota.reset_health("subdl"), True)[1])
+    cfg = OrchestratorConfig(languages=["zh"], providers=["subdl"], min_score=60)
+    orch = DownloadOrchestrator(cfg, kernel, quota, custom_providers={"subdl": source},
+                                on_decision=logs.append, wait_fn=wait_fn)
+    result = orch.download_video(path)[0]
+    assert result.status == "downloaded"
+    # 核心断言：搜索只发生一次，下载两次（首次限流 + 恢复后复用候选重试）。
+    assert source.search.call_count == 1
+    assert source.download.call_count == 2
+    steps = [r.get("step") for r in logs]
+    assert "quota_wait" in steps and "quota_resumed" in steps
+    assert "quota_retry_candidates" in steps
+    # 候选来自首次搜索，未重新评分/重选。
+    assert steps.count("scored") == 1
+    assert steps.count("selection") == 1
+
+
+def test_search_quota_wait_no_candidates_falls_back_to_research(quota, tmp_path):
+    """搜索阶段限流且无候选可复用时，仍回退到重新扫描+搜索（不会误用空候选）。"""
+    from subangler.core.provider_base import QuotaExceeded
+
+    path = str(tmp_path / "sh.mkv")
+    kernel = _custom_kernel(path)
+    source = _custom("subdl", search_error=QuotaExceeded("quota", retry_after=30, trigger="local"))
+    wait_fn = MagicMock(side_effect=lambda soonest: (quota.reset_health("subdl"), True)[1])
+    cfg = OrchestratorConfig(languages=["zh"], providers=["subdl"], min_score=60)
+    orch = DownloadOrchestrator(cfg, kernel, quota, custom_providers={"subdl": source},
+                                wait_fn=wait_fn)
+    result = orch.download_video(path)[0]
+    assert result.status == "downloaded"
+    # 无候选可复用 → 回退重新搜索：search 两次。
+    assert source.search.call_count == 2
+    assert source.download.call_count == 1

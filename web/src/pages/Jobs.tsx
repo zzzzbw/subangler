@@ -101,6 +101,7 @@ export default function Jobs({ push }: { push: ToastPush }) {
     'provider_searched', 'provider_search_failed', 'scored', 'selection', 'downloaded',
     'download_failed', 'below_threshold', 'provider_throttled', 'skip_existing',
     'quota_wait', 'provider_waiting', 'quota_resumed', 'quota_fallback', 'quota_unprocessed',
+    'quota_retry_candidates',
   ])
   const globalLogs = otherDecisions.filter((d) => !EPISODE_STEPS.has(d.step))
   const episodeLogs = otherDecisions.filter((d) => EPISODE_STEPS.has(d.step))
@@ -490,7 +491,7 @@ function stepLabel(step: string): string {
     rate_limited: '触发限速', candidate_installed: '人工安装',
     quota_wait: '进入配额等待', provider_waiting: '跳过等待中的源',
     quota_resumed: '配额恢复，继续', quota_fallback: '换用其他源',
-    quota_unprocessed: '配额未处理',
+    quota_unprocessed: '配额未处理', quota_retry_candidates: '复用候选重试',
   }
   // 后端新增的 step 未在此登记时显示原文，避免空白。
   return map[step] || step

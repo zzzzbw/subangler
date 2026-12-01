@@ -271,11 +271,16 @@ class DownloadOrchestrator:
         return seconds
 
     def _finish_without_download(
-        self, path: str, lang_code: str, waiting_custom: list[str],
+        self, video: Video, path: str, lang_code: str, waiting_custom: list[str],
         *, candidates: list[dict[str, Any]], candidate_records: list[Candidate],
         score: int, reason: str, status: str,
+        qualified: list[_ScoredCandidate] | None = None,
     ) -> DownloadOutcome:
-        """遍历候选仍无结果时，按方案 §5 顺序判定：等待 / quota_pending / 保持现状。"""
+        """遍历候选仍无结果时，按方案 §5 顺序判定：等待 / quota_pending / 保持现状。
+
+        qualified 为本轮已搜索到的达标候选：等待恢复后直接复用它们重试下载，
+        避免重新搜索再次消耗配额（自建源的请求级限速按每次 HTTP 请求计数）。
+        """
         def pending(trigger: str, wait_seconds: float) -> DownloadOutcome:
             self._log("quota_unprocessed", provider="", trigger=trigger,
                       wait_seconds=int(round(wait_seconds)), reason=reason)
@@ -306,8 +311,18 @@ class DownloadOrchestrator:
         if self.wait_fn is None or not self.wait_fn(dict(soonest)):
             return pending("max_seconds", remain)
 
-        # 等到恢复：写日志后重新执行搜索与下载。
+        # 等到恢复：优先复用本轮已搜索到的达标候选，直接重试下载。
+        # 重新搜索会再发一次 ASSRT 请求，重新吃满刚释放的滑动窗口，形成
+        # 「搜索成功→下载限流→重新搜索→又限流」循环并快速耗尽 max_retries。
         self._log("quota_resumed", provider=provider, waited_seconds=int(round(remain)))
+        if qualified:
+            self._log("quota_retry_candidates", provider=provider, count=len(qualified))
+            return self._download_from_candidates(
+                video, lang_code, qualified,
+                candidate_views=candidates, candidate_records=candidate_records,
+                waiting_custom=waiting_custom,
+            )
+        # 没有可复用候选（如 "全部源不可用" 入口）：回退到重新扫描+搜索。
         return self._download_one_language_from_path(path, lang_code)
 
     def _download_one_language_from_path(self, path: str, lang_code: str) -> DownloadOutcome:
@@ -347,7 +362,7 @@ class DownloadOrchestrator:
         if not native_available and not custom_available:
             # 全部源不可用：若只是自建源在等待，仍走等待判定；否则按现状 throttled。
             return self._finish_without_download(
-                path, lang_code, waiting_custom,
+                video, path, lang_code, waiting_custom,
                 candidates=[], candidate_records=[], score=0,
                 reason="没有可用 Provider（或均熔断/未配置凭证）", status="throttled",
             )
@@ -431,7 +446,7 @@ class DownloadOrchestrator:
                       threshold=self.config.min_score)
             # 搜索阶段因等待被跳过 / 搜索中被拒 → 无达标候选时同样进入等待判定。
             return self._finish_without_download(
-                path, lang_code, waiting_custom,
+                video, path, lang_code, waiting_custom,
                 candidates=candidate_views, candidate_records=candidate_records,
                 score=best, reason=reason, status=status,
             )
@@ -451,6 +466,22 @@ class DownloadOrchestrator:
             first = qualified[0]
             self._log("selection", mode=self.config.selection_mode, provider=first.provider, score=first.score)
 
+        return self._download_from_candidates(
+            video, lang_code, qualified,
+            candidate_views=candidate_views, candidate_records=candidate_records,
+            waiting_custom=waiting_custom,
+        )
+
+    def _download_from_candidates(
+        self, video: Video, lang_code: str, qualified: list[_ScoredCandidate], *,
+        candidate_views: list[dict[str, Any]], candidate_records: list[Candidate],
+        waiting_custom: list[str],
+    ) -> DownloadOutcome:
+        """按偏好顺序遍历达标候选并下载；等待恢复后复用本方法，不再重新搜索。
+
+        qualified 已排序且全部达标（宁缺毋滥），复用路径不会再写 selection 日志。
+        """
+        path = video_path(video)
         # 5) + 6) 按偏好顺序遍历达标候选，逐个做可用性/限速判定并下载。
         # 任一候选失败或源进入等待，降级到下一个可用源的达标候选。
         prev_provider: str | None = None  # 上一个进入过下载的源，用于写 quota_fallback
@@ -534,10 +565,11 @@ class DownloadOrchestrator:
 
         # 遍历结束仍无成功：进入等待判定（含下载阶段刚进入等待的源）。
         return self._finish_without_download(
-            path, lang_code, waiting_custom,
+            video, path, lang_code, waiting_custom,
             candidates=candidate_views, candidate_records=candidate_records,
             score=qualified[0].score if qualified else 0,
             reason="没有可用源的达标候选", status="throttled",
+            qualified=qualified,
         )
 
     def _download_native(self, video: Video, item: _ScoredCandidate) -> str:
