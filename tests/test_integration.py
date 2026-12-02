@@ -133,7 +133,8 @@ def test_orchestrator_custom_failure_does_not_crash(quota_db):
     cfg = OrchestratorConfig(languages=["zh"], providers=["assrt"], min_score=60)
     orch = DownloadOrchestrator(cfg, kernel, quota, custom_providers={"assrt": fake})
     results = orch.download_video("/media/Furious.S01E01.mkv")
-    assert results[0].status == "no_candidate"
+    # 搜索阶段真实故障（ProviderError）归类为 failed，不再误标 no_candidate。
+    assert results[0].status == "failed"
 
 
 @pytest.fixture

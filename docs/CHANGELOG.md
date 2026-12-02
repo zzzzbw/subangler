@@ -17,6 +17,7 @@ P2 去重与清理（T16–T23）、P3 文档同步。
 - **Q17 语义确认**：`providers.quota_wait_enabled` 关闭后直接记限流（`throttled`），源不进入 `WAITING`、不写 `quota_wait` 日志；开关关闭前已进入等待的源仍等至到点自动恢复。
 - **Q18–Q19 复核修复**：决策日志落库保留等待秒数、触发方与换源链路，任务页显示「等待 X 配额恢复，约 N 秒」等详情；`quota_fallback` 仅在上一候选进入过下载时写入；审计面板补齐 4 个配额配置标签。测试增至 239 个。
 - **配额等待恢复修复（任务 #33 排查）**：等待恢复后改为复用本轮已搜索到的达标候选直接重试下载（`quota_retry_candidates`），不再重新 scan/refine/搜索——原实现每轮重试都重发 ASSRT 搜索请求，重新吃满刚释放的滑动窗口，形成「搜索成功→下载限流→重新搜索→又限流」恶性循环，导致 `max_retries=2` 迅速耗尽、第 3/5/7 集记 `quota_pending`。无候选可复用时（如搜索阶段即被限流）仍回退重新搜索。测试增至 241 个。
+- **真实故障状态归类修复（任务 #38 排查）**：自建源（ASSRT / SubDL / Zimuku）下载或搜索阶段抛真实故障（HTTP 502、网络错误等 `ProviderError`，以及非配额普通异常）时，逐集状态从误标的 `throttled` / `no_candidate` 改为 `failed`；原始错误文字仍保留在决策日志的 `download_failed` / `provider_search_failed` 行。真正的限流/熔断（`QuotaExceeded`、`WAITING`、熔断冷却）仍显示 `throttled`，评分不足仍显示 `below_threshold`。测试增至 248 个。
 
 ## P0 · 安全与冒烟
 

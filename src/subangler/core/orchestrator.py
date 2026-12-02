@@ -275,11 +275,14 @@ class DownloadOrchestrator:
         *, candidates: list[dict[str, Any]], candidate_records: list[Candidate],
         score: int, reason: str, status: str,
         qualified: list[_ScoredCandidate] | None = None,
+        real_error: str | None = None,
     ) -> DownloadOutcome:
         """遍历候选仍无结果时，按方案 §5 顺序判定：等待 / quota_pending / 保持现状。
 
         qualified 为本轮已搜索到的达标候选：等待恢复后直接复用它们重试下载，
         避免重新搜索再次消耗配额（自建源的请求级限速按每次 HTTP 请求计数）。
+        real_error 为本轮捕获的真实故障文本（非配额事件）：无等待源时据此归类为 failed，
+        原始错误仍保留在 download_failed / provider_search_failed 决策日志中。
         """
         def pending(trigger: str, wait_seconds: float) -> DownloadOutcome:
             self._log("quota_unprocessed", provider="", trigger=trigger,
@@ -288,16 +291,22 @@ class DownloadOrchestrator:
                                    reason=reason, candidates=candidates,
                                    candidate_records=candidate_records)
 
+        def no_wait_result(fallback: str) -> DownloadOutcome:
+            # 真实故障优先于调用方 status：服务端 502/网络错等不能显示成限流或无候选。
+            final_status = "failed" if real_error else fallback
+            return DownloadOutcome(path, lang_code, final_status, score=score,
+                                   reason=reason, candidates=candidates,
+                                   candidate_records=candidate_records)
+
         if not self.config.quota_wait_enabled:
-            return DownloadOutcome(path, lang_code, "throttled", score=score,
-                                   reason=reason, candidates=candidates, candidate_records=candidate_records)
+            # 关闭开关：无真实故障时仍按 Q17 语义记限流。
+            return no_wait_result("throttled")
 
         # 只收集「本应参与本次搜索、且处于等待」的自建源。
         soonest = self.quota.waiting([n.lower() for n in waiting_custom])
         if not soonest:
-            # 没有可等的源 → 按现状返回（throttled / no_candidate / below_threshold）。
-            return DownloadOutcome(path, lang_code, status, score=score,
-                                   reason=reason, candidates=candidates, candidate_records=candidate_records)
+            # 没有可等的源 → 有真实故障记 failed，否则按现状返回。
+            return no_wait_result(status)
 
         provider = min(soonest, key=lambda n: soonest[n])
         remain = soonest[provider]
@@ -369,6 +378,7 @@ class DownloadOrchestrator:
 
         started = time.monotonic()
         searched: list[_ScoredCandidate] = []
+        search_error: str | None = None  # 搜索阶段的真实故障（非配额事件），用于最终状态归类
 
         # 2) 原生 Provider 搜索
         if native_available:
@@ -399,6 +409,7 @@ class DownloadOrchestrator:
             except Exception as exc:  # noqa: BLE001
                 for provider in native_available:
                     self.quota.record_failure(provider, str(exc))
+                search_error = str(exc)
                 self._log("search_failed", source="native", video=video.name, lang=lang_code, error=str(exc))
 
         # 3) 自建 Provider 搜索（每种语言独立，单个源失败不影响其他源）
@@ -425,10 +436,12 @@ class DownloadOrchestrator:
                 self._enter_wait(provider.name, exc)
             except ProviderError as exc:
                 tripped = self.quota.record_failure(provider.name, str(exc))
+                search_error = str(exc)  # 原始错误已写日志，这里只用于最终状态归类
                 self._log("provider_search_failed", provider=provider.name, lang=lang_code,
                           reason=str(exc), tripped=tripped)
             except Exception as exc:  # noqa: BLE001
                 self.quota.record_failure(provider.name, str(exc))
+                search_error = str(exc)
                 self._log("provider_search_failed", provider=provider.name, lang=lang_code, reason=str(exc))
 
         candidate_views = [item.view for item in searched]
@@ -445,10 +458,12 @@ class DownloadOrchestrator:
             self._log("below_threshold", video=video.name, lang=lang_code, best=best,
                       threshold=self.config.min_score)
             # 搜索阶段因等待被跳过 / 搜索中被拒 → 无达标候选时同样进入等待判定。
+            # 无任何候选且有真实搜索故障时，最终标 failed（原始错误保留在决策日志）。
             return self._finish_without_download(
                 video, path, lang_code, waiting_custom,
                 candidates=candidate_views, candidate_records=candidate_records,
                 score=best, reason=reason, status=status,
+                real_error=search_error if not searched else None,
             )
 
         # 选片顺序：只含达标候选（宁缺毋滥），顺序只决定尝试次序。
@@ -485,6 +500,7 @@ class DownloadOrchestrator:
         # 5) + 6) 按偏好顺序遍历达标候选，逐个做可用性/限速判定并下载。
         # 任一候选失败或源进入等待，降级到下一个可用源的达标候选。
         prev_provider: str | None = None  # 上一个进入过下载的源，用于写 quota_fallback
+        last_error: str | None = None  # 最后一个真实故障（非配额事件），用于最终状态归类
         for item in qualified:
             name = item.provider
             norm = normalize_provider_name(name)
@@ -541,6 +557,7 @@ class DownloadOrchestrator:
                 tripped = self.quota.record_failure(name, str(exc))
                 self._log("download_failed", provider=name, video=video.name, error=str(exc), tripped=tripped)
                 if is_custom:
+                    last_error = str(exc)  # 原始错误已写日志，这里只用于最终状态归类
                     continue  # 自建真实故障换下一个达标候选
                 return DownloadOutcome(path, lang_code, "failed", provider=name, score=item.score,
                                        reason=f"下载失败: {exc}", candidates=candidate_views,
@@ -549,6 +566,7 @@ class DownloadOrchestrator:
                 self.quota.record_failure(name, str(exc))
                 self._log("download_failed", provider=name, video=video.name, error=str(exc))
                 if is_custom:
+                    last_error = str(exc)
                     continue
                 return DownloadOutcome(path, lang_code, "failed", provider=name, score=item.score,
                                        reason=f"下载失败: {exc}", candidates=candidate_views,
@@ -569,7 +587,7 @@ class DownloadOrchestrator:
             candidates=candidate_views, candidate_records=candidate_records,
             score=qualified[0].score if qualified else 0,
             reason="没有可用源的达标候选", status="throttled",
-            qualified=qualified,
+            qualified=qualified, real_error=last_error,
         )
 
     def _download_native(self, video: Video, item: _ScoredCandidate) -> str:

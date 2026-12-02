@@ -824,3 +824,110 @@ def test_search_quota_wait_no_candidates_falls_back_to_research(quota, tmp_path)
     # 无候选可复用 → 回退重新搜索：search 两次。
     assert source.search.call_count == 2
     assert source.download.call_count == 1
+
+
+# ---------------- 真实故障状态归类（非配额事件不显示限流） ----------------
+
+def test_custom_download_server_error_marks_failed_not_throttled(quota, tmp_path):
+    """自建源下载抛 502（ProviderError）：逐集状态 failed，原始错误只在决策日志。"""
+    from subangler.core.provider_base import ProviderError
+
+    path = str(tmp_path / "sh.mkv")
+    kernel = _custom_kernel(path)
+    source = _custom("assrt", download_error=ProviderError("ASSRT 服务端错误 502"))
+    logs: list[dict] = []
+    cfg = OrchestratorConfig(languages=["zh"], providers=["assrt"], min_score=60)
+    orch = DownloadOrchestrator(cfg, kernel, quota, custom_providers={"assrt": source},
+                                on_decision=logs.append)
+    result = orch.download_video(path)[0]
+    assert result.status == "failed"
+    assert result.reason == "没有可用源的达标候选"  # 逐集文案保持原样
+    # 原始错误只在决策日志（绿框）里，逐集文案不重复
+    assert any(r.get("step") == "download_failed" and "502" in str(r.get("error", "")) for r in logs)
+    assert not any("502" in str(r.get("reason", "")) for r in logs if r.get("step") == "download_result")
+
+
+def test_custom_download_generic_error_marks_failed(quota, tmp_path):
+    """自建源下载抛非 ProviderError 的普通异常也归 failed。"""
+    path = str(tmp_path / "sh.mkv")
+    kernel = _custom_kernel(path)
+    source = _custom("subdl")
+    source.download.side_effect = lambda c: (_ for _ in ()).throw(RuntimeError("connection reset"))
+    cfg = OrchestratorConfig(languages=["zh"], providers=["subdl"], min_score=60)
+    orch = DownloadOrchestrator(cfg, kernel, quota, custom_providers={"subdl": source})
+    assert orch.download_video(path)[0].status == "failed"
+
+
+def test_custom_download_error_with_fallback_success_stays_downloaded(quota, tmp_path):
+    """真实故障后换源成功：结果仍是 downloaded，不受归类改动影响。"""
+    from subangler.core.provider_base import ProviderError
+
+    path = str(tmp_path / "sh.mkv")
+    kernel = _custom_kernel(path)
+    first = _custom("first", score=90, download_error=ProviderError("HTTP 502"))
+    second = _custom("second", score=80)
+    cfg = OrchestratorConfig(languages=["zh"], providers=["first", "second"], min_score=60)
+    orch = DownloadOrchestrator(cfg, kernel, quota,
+                                custom_providers={"first": first, "second": second})
+    result = orch.download_video(path)[0]
+    assert result.status == "downloaded" and result.provider == "second"
+
+
+def test_custom_search_server_error_marks_failed_not_no_candidate(quota, tmp_path):
+    """所有源搜索均 502：逐集状态 failed，不再只说'无候选'。"""
+    from subangler.core.provider_base import ProviderError
+
+    path = str(tmp_path / "sh.mkv")
+    kernel = _custom_kernel(path)
+    source = _custom("assrt", search_error=ProviderError("ASSRT 服务端错误 502"))
+    logs: list[dict] = []
+    cfg = OrchestratorConfig(languages=["zh"], providers=["assrt"], min_score=60)
+    orch = DownloadOrchestrator(cfg, kernel, quota, custom_providers={"assrt": source},
+                                on_decision=logs.append)
+    result = orch.download_video(path)[0]
+    assert result.status == "failed"
+    assert any(r.get("step") == "provider_search_failed" and "502" in str(r.get("reason", "")) for r in logs)
+
+
+def test_search_error_but_other_source_empty_keeps_no_candidate(quota, tmp_path):
+    """一个源 502、另一个源正常返回 0 候选 → 无真实搜索故障可归因？仍标 failed（有故障记录）。"""
+    from subangler.core.provider_base import ProviderError
+
+    path = str(tmp_path / "sh.mkv")
+    kernel = _custom_kernel(path)
+    broken = _custom("broken", search_error=ProviderError("HTTP 502"))
+    empty = _custom("empty")
+    empty.search.side_effect = lambda v, lang: []
+    cfg = OrchestratorConfig(languages=["zh"], providers=["broken", "empty"], min_score=60)
+    orch = DownloadOrchestrator(cfg, kernel, quota,
+                                custom_providers={"broken": broken, "empty": empty})
+    result = orch.download_video(path)[0]
+    assert result.status == "failed"
+
+
+def test_search_error_with_low_score_candidate_stays_below_threshold(quota, tmp_path):
+    """一源故障但另一源有低分候选 → below_threshold，不因故障误标 failed。"""
+    from subangler.core.provider_base import ProviderError
+
+    path = str(tmp_path / "sh.mkv")
+    kernel = _custom_kernel(path)
+    broken = _custom("broken", search_error=ProviderError("HTTP 502"))
+    low = _custom("low", score=40)
+    cfg = OrchestratorConfig(languages=["zh"], providers=["broken", "low"], min_score=60)
+    orch = DownloadOrchestrator(cfg, kernel, quota,
+                                custom_providers={"broken": broken, "low": low})
+    result = orch.download_video(path)[0]
+    assert result.status == "below_threshold"
+
+
+def test_disabled_wait_with_real_error_marks_failed(quota, tmp_path):
+    """关闭配额等待开关 + 真实故障 → 仍标 failed（不是 throttled）。"""
+    from subangler.core.provider_base import ProviderError
+
+    path = str(tmp_path / "sh.mkv")
+    kernel = _custom_kernel(path)
+    source = _custom("assrt", download_error=ProviderError("HTTP 502"))
+    cfg = OrchestratorConfig(languages=["zh"], providers=["assrt"], min_score=60,
+                             quota_wait_enabled=False)
+    orch = DownloadOrchestrator(cfg, kernel, quota, custom_providers={"assrt": source})
+    assert orch.download_video(path)[0].status == "failed"
