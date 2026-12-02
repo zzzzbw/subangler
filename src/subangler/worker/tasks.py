@@ -369,7 +369,10 @@ def run_download_batch(ctx: TaskContext, video_ids: list[int], languages: list[s
             session.commit()
 
     downloaded = sum(o.status == "downloaded" for o in outcomes)
-    failed = sum(o.status in ("failed", "throttled") for o in outcomes)
+    # 未找到候选 / 评分不足也是本轮未拿到字幕，必须计入任务失败；
+    # 否则整批 0 成功但全是 no_candidate 时会被误判为 SUCCESS。
+    failed = sum(o.status in ("failed", "throttled", "no_candidate", "below_threshold")
+                 for o in outcomes)
     pending = sum(o.status == "quota_pending" for o in outcomes)
     summary = {
         "total": total,

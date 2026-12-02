@@ -335,6 +335,28 @@ def _make_job(ctx):
         return job.id
 
 
+@pytest.mark.parametrize("status", ["no_candidate", "below_threshold"])
+def test_no_result_counts_as_failed_for_job(ctx, status):
+    """0 成功 + 全部无候选/低分：任务判 FAILED，不能被误判为 SUCCESS。"""
+    vid = _make_one_video(ctx)
+    job_id = _make_job(ctx)
+    with patch.object(ctx, "orchestrator") as factory:
+        orch = MagicMock()
+        orch.download_video.return_value = [DownloadOutcome(
+            video_path="/media/a.mkv", language="zh", status=status,
+            reason="最高分 0 < 阈值 60")]
+        factory.return_value = orch
+        result = run_download_batch(ctx, [vid], job_id=job_id)
+
+    assert result["downloaded"] == 0
+    assert result["failed"] == 1
+    assert result["quota_pending"] == 0
+    with ctx.SessionLocal() as session:
+        job = session.get(Job, job_id)
+        assert (job.state, job.error_code) == ("FAILED", "PARTIAL_FAILURE")
+        assert "成功 0 个，失败 1 个" in (job.error_message or "")
+
+
 def test_wait_fn_slices_and_reports_progress(ctx, monkeypatch):
     """wait_fn 每片不超过 5 秒，并把「等待 … 配额恢复」进度文案交给 progress。"""
     from types import SimpleNamespace

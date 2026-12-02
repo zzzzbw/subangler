@@ -306,13 +306,14 @@ textarea.config-input { font-family: ui-monospace, "SF Mono", Menlo, Consolas, m
 .download-provider { color: var(--muted); }
 .episode-list { display: flex; flex-direction: column; gap: 10px; max-height: 420px; overflow-y: auto; }
 .episode-list:has(.episode-card.expanded) { max-height: 760px; }
-.episode-card { border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; }
+/* 展开多项时禁止 flex 子项被压缩变形，交给容器滚动 */
+.episode-card { flex: 0 0 auto; border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; }
 .episode-head { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 10px; background: var(--surface-2); border: 0; border-bottom: 1px solid var(--border); text-align: left; font: inherit; color: inherit; cursor: pointer; }
 .episode-head:hover { filter: brightness(0.97); }
 .episode-card.expanded .episode-head { border-bottom-color: var(--border); }
 .episode-toggle { flex: 0 0 12px; width: 12px; color: var(--muted); font-size: 12px; text-align: center; }
-.episode-name { font-weight: 500; font-size: 12px; color: var(--text); }
-.episode-dir { flex: 1; font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.episode-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; font-size: 12px; color: var(--text); }
+.episode-dir { flex: 1 1 auto; min-width: 0; font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .episode-rows { padding: 2px 10px; }
 .episode-rows .download-result-row { border-bottom: 1px solid var(--surface-2); }
 .episode-rows .download-result-row:last-child { border-bottom: 0; }
