@@ -482,7 +482,10 @@ function splitPath(path: string): { name: string; dir: string } {
 
 function stepLabel(step: string): string {
   const map: Record<string, string> = {
-    scan: '扫描完成', scan_file: '扫描文件', download_result: '下载详情', download_summary: '下载汇总',
+    scan: '扫描完成', scan_file: '扫描文件', scan_summary: '扫描汇总',
+    scan_moved: '识别到移动或重命名', scan_subtitle_found: '发现外挂字幕文件',
+    scan_subtitle_removed: '字幕文件已移除',
+    download_result: '下载详情', download_summary: '下载汇总',
     scored: '评分', selection: '选片',
     downloaded: '已下载', download_failed: '下载失败', below_threshold: '评分不足',
     provider_throttled: '源熔断', skip_existing: '跳过已有',
