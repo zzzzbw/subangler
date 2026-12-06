@@ -13,7 +13,6 @@ import fnmatch
 import logging
 import os
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -21,7 +20,7 @@ from babelfish import Language
 from subliminal import ProviderPool, compute_score as subliminal_compute_score
 from subliminal import refine, region, save_subtitles as subliminal_save_subtitles
 from subliminal.core import list_subtitles as subliminal_list_subtitles
-from subliminal.subtitle import Subtitle
+from subliminal.subtitle import EmbeddedSubtitle, Subtitle
 from subliminal.video import Video
 
 logger = logging.getLogger(__name__)
@@ -114,19 +113,6 @@ class SubliminalKernel:
         self._pool = None
 
     # ---- 扫描 ----
-    def scan(self, path: str | Path, *, age: timedelta | None = None,
-             scan_depth: int | None = None,
-             exclude_patterns: list[str] | None = None) -> list[Video]:
-        """扫描目录；scan_depth / exclude_patterns 由每个媒体库独立配置。
-
-        未传过滤条件时走 subliminal 原生扫描。
-        """
-        if scan_depth is None and not exclude_patterns:
-            return subliminal_scan_videos(str(path), age=age)
-        return scan_videos_filtered(
-            str(path), age=age, scan_depth=scan_depth, exclude_patterns=exclude_patterns
-        )
-
     def scan_video(self, path: str | Path) -> Video:
         """解析单个视频文件（增量扫描/下载复用时用，不扫描目录）。"""
         return subliminal_scan_video(str(path))
@@ -160,13 +146,6 @@ class SubliminalKernel:
         if self._pool is not None:
             self._pool.terminate()
             self._pool = None
-
-
-# 单独包装 scan_videos，便于测试 mock 与统一导入
-def subliminal_scan_videos(path: str, *, age: timedelta | None = None) -> list[Video]:
-    from subliminal import scan_videos
-
-    return list(scan_videos(path, age=age))
 
 
 def subliminal_scan_video(path: str) -> Video:
@@ -342,28 +321,25 @@ def collect_video_paths(
     return sorted(walk_once(root, scan_depth=scan_depth, exclude_patterns=exclude_patterns).videos)
 
 
-def scan_videos_filtered(
-    path: str | Path,
-    *,
-    age: timedelta | None = None,
-    scan_depth: int | None = None,
-    exclude_patterns: list[str] | None = None,
-) -> list[Video]:
-    """按深度/排除规则收集路径后，用 subliminal 解析成 Video（含字幕轨探测）。"""
-    from subliminal import scan_video
+def apply_cached_metadata(video: Video, cached: dict[str, Any]) -> Video:
+    """把库内已解析的元数据写进 subliminal Video，避免下载时再 refine。
 
-    videos: list[Video] = []
-    for filepath in collect_video_paths(path, scan_depth=scan_depth, exclude_patterns=exclude_patterns):
-        if age is not None:
-            mtime = datetime.fromtimestamp(os.path.getmtime(filepath))
-            if datetime.now() - mtime > age:
-                continue
-        try:
-            videos.append(scan_video(filepath))
-        except ValueError:
-            logger.warning("扫描视频失败: %s", filepath)
-            continue
-    return videos
+    Video.subtitle_languages 是只读 property，只能通过 subtitles（list）追加
+    EmbeddedSubtitle 来影响；video.update() 对该属性静默无效。
+    """
+    for key in ("title", "year", "season"):
+        if cached.get(key) is not None and hasattr(video, key):
+            setattr(video, key, cached[key])
+    if cached.get("episode") is not None and hasattr(video, "episodes"):
+        video.episodes = [cached["episode"]]  # Episode.episode 是只读 property
+    if cached.get("video_hash"):
+        video.hashes = {"opensubtitles": cached["video_hash"]}
+    langs = [x.strip() for x in (cached.get("embedded_langs") or "").split(",") if x.strip()]
+    if langs:
+        video.subtitles.extend(  # Video.subtitles 是 list，不是 set
+            EmbeddedSubtitle(Language.fromietf(x), f"embedded:{video.name}:{x}") for x in langs
+        )
+    return video
 
 
 def video_path(video: Video) -> str:

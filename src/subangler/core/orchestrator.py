@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -30,6 +31,7 @@ from .quota import QuotaManager
 from .subliminal_adapter import (
     SUBLIMINAL_PLUGINS,
     SubliminalKernel,
+    apply_cached_metadata,
     to_language,
     to_plugin_name,
     video_path,
@@ -156,31 +158,51 @@ class DownloadOrchestrator:
                   reason=f"扫描完成，共解析 {len(result)} 个视频")
         return result
 
-    def download_video(self, path: str, existing_languages: set[str] | None = None) -> list[DownloadOutcome]:
+    def download_video(self, path: str, existing_languages: set[str] | None = None,
+                       cached: dict[str, Any] | None = None) -> list[DownloadOutcome]:
         """对单个视频下载配置语言；系统固定为单中文时只有中文轮次。
 
         existing_languages：上层（Worker）从数据库 Subtitle 表查出的该视频已有外挂字幕语言。
         下载阶段 Subliminal 单视频扫描不会关联外挂字幕文件，video.subtitle_languages 通常为空，
         因此"已有外挂字幕"必须由此参数显式传入，skip_existing 判断才可靠。
+
+        cached：上层传入的库内元数据（含指纹）。指纹与文件一致时跳过 refine，
+        仅构造 Video 并回填元数据；文件已变或读不到属性时回退到 scan_video + refine。
         """
         # 等待计数按视频隔离：每部视频重新计数。
         self._waited = {}
-        videos = self.kernel.scan(Path(path).parent)
-        target = next((v for v in videos if video_path(v) == path), None)
-        if target is None:
-            # scan 可能过滤掉该文件，用完整路径构造（Video.name 即路径）
-            target = Video(path)
-        self.kernel.refine(target)
+        self._active_cached = cached
+        try:
+            try:
+                st = os.stat(path)
+            except OSError:
+                st = None  # 扫描后被移走/网络盘抖动：回退到完整解析
+            if (cached and st is not None
+                    and st.st_mtime_ns == cached.get("mtime_ns")
+                    and st.st_size == cached.get("file_size")):
+                try:
+                    target = self.kernel.scan_video(path)
+                except ValueError:
+                    target = Video(path)
+                target = apply_cached_metadata(target, cached)
+            else:
+                try:
+                    target = self.kernel.scan_video(path)
+                except ValueError:
+                    target = Video(path)
+                self.kernel.refine(target)
 
-        # 上层传入的已有外挂字幕语言优先；未传时回退到 Subliminal 扫描结果（兼容直接调用）。
-        existing = set(existing_languages) if existing_languages is not None else {
-            str(l) for l in (target.subtitle_languages or set()) if str(l) != "und"
-        }
+            # 上层传入的已有外挂字幕语言优先；未传时回退到 Subliminal 扫描结果（兼容直接调用）。
+            existing = set(existing_languages) if existing_languages is not None else {
+                str(l) for l in (target.subtitle_languages or set()) if str(l) != "und"
+            }
 
-        outcomes: list[DownloadOutcome] = []
-        for lang_code in self.config.languages:
-            outcomes.append(self._download_one_language(target, lang_code, existing))
-        return outcomes
+            outcomes: list[DownloadOutcome] = []
+            for lang_code in self.config.languages:
+                outcomes.append(self._download_one_language(target, lang_code, existing))
+            return outcomes
+        finally:
+            self._active_cached = None
 
     # ---------- Provider 路由 ----------
     def _provider_rank(self) -> dict[str, int]:
@@ -336,12 +358,25 @@ class DownloadOrchestrator:
         return self._download_one_language_from_path(path, lang_code)
 
     def _download_one_language_from_path(self, path: str, lang_code: str) -> DownloadOutcome:
-        """等待恢复后按路径重建 Video 并重新走完整下载流程。"""
-        videos = self.kernel.scan(Path(path).parent)
-        target = next((v for v in videos if video_path(v) == path), None)
-        if target is None:
-            target = Video(path)
-        self.kernel.refine(target)
+        """等待恢复后按路径重建 Video 并重新走完整下载流程（不扫描同目录）。"""
+        cached = getattr(self, "_active_cached", None)
+        try:
+            st = os.stat(path)
+        except OSError:
+            st = None
+        if cached and st is not None and st.st_mtime_ns == cached.get("mtime_ns") \
+                and st.st_size == cached.get("file_size"):
+            try:
+                target = self.kernel.scan_video(path)
+            except ValueError:
+                target = Video(path)
+            target = apply_cached_metadata(target, cached)
+        else:
+            try:
+                target = self.kernel.scan_video(path)
+            except ValueError:
+                target = Video(path)
+            self.kernel.refine(target)
         return self._download_one_language(target, lang_code)
 
     # ---------- 主流程 ----------

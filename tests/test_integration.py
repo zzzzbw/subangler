@@ -107,7 +107,7 @@ def test_orchestrator_routes_custom_provider(quota_db, tmp_path):
     kernel = MagicMock()
     video_path = str(tmp_path / "Furious.S01E01.mkv")
     video = _mock_video(video_path)
-    kernel.scan.return_value = [video]
+    kernel.scan_video.return_value = video
     kernel.refine.return_value = video
     kernel.list_subtitles.return_value = {video: []}  # 原生无候选
 
@@ -127,7 +127,7 @@ def test_orchestrator_custom_failure_does_not_crash(quota_db):
     fake = FakeProvider(fail=True)
     kernel = MagicMock()
     video = _mock_video()
-    kernel.scan.return_value = [video]
+    kernel.scan_video.return_value = video
     kernel.refine.return_value = video
 
     cfg = OrchestratorConfig(languages=["zh"], providers=["assrt"], min_score=60)

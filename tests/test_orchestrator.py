@@ -159,7 +159,7 @@ def test_skip_existing_language(quota, tmp_path):
     """开关打开 + 上层查到已有外挂字幕 → 跳过，不发起搜索。"""
     video = make_video("/media/show.mkv")
     kernel = MagicMock()
-    kernel.scan.return_value = [video]
+    kernel.scan_video.return_value = video
     kernel.refine.return_value = video
     kernel.list_subtitles.return_value = {video: []}
 
@@ -177,7 +177,7 @@ def test_skip_existing_ignores_embedded_only(quota):
     video = make_video("/media/show.mkv", {"en"})  # Subliminal 扫描带的语言（内嵌/外挂混合）不应作为依据
     sub = make_sub(provider="opensubtitles")
     kernel = MagicMock()
-    kernel.scan.return_value = [video]
+    kernel.scan_video.return_value = video
     kernel.refine.return_value = video
     kernel.list_subtitles.return_value = {video: [sub]}
     kernel.score.return_value = 90
@@ -197,7 +197,7 @@ def test_skip_existing_disabled_still_downloads(quota):
     video = make_video("/media/show.mkv")
     sub = make_sub(provider="opensubtitles")
     kernel = MagicMock()
-    kernel.scan.return_value = [video]
+    kernel.scan_video.return_value = video
     kernel.refine.return_value = video
     kernel.list_subtitles.return_value = {video: [sub]}
     kernel.score.return_value = 90
@@ -218,7 +218,7 @@ def test_skip_existing_disabled_still_downloads(quota):
 def test_no_candidate_below_threshold(quota):
     video = make_video("/media/show.mkv")
     kernel = MagicMock()
-    kernel.scan.return_value = [video]
+    kernel.scan_video.return_value = video
     kernel.refine.return_value = video
     kernel.list_subtitles.return_value = {video: [make_sub()]}
     kernel.score.return_value = 30
@@ -235,7 +235,7 @@ def test_download_and_save(quota):
     video = make_video("/media/show.mkv")
     sub = make_sub(provider="opensubtitles")
     kernel = MagicMock()
-    kernel.scan.return_value = [video]
+    kernel.scan_video.return_value = video
     kernel.refine.return_value = video
     kernel.list_subtitles.return_value = {video: [sub]}
     kernel.score.return_value = 90
@@ -259,7 +259,7 @@ def test_native_provider_logs_searched_per_provider(quota):
     sub1 = make_sub(provider="OpenSubtitles")   # 大小写差异应能归并到 opensubtitles
     sub2 = make_sub(provider="opensubtitles")
     kernel = MagicMock()
-    kernel.scan.return_value = [video]
+    kernel.scan_video.return_value = video
     kernel.refine.return_value = video
     kernel.list_subtitles.return_value = {video: [sub1, sub2]}
     kernel.score.return_value = 90
@@ -284,7 +284,7 @@ def test_best_score_wins(quota):
     low = make_sub(provider="low")
     high = make_sub(provider="high")
     kernel = MagicMock()
-    kernel.scan.return_value = [video]
+    kernel.scan_video.return_value = video
     kernel.refine.return_value = video
     kernel.list_subtitles.return_value = {video: [low, high]}
     kernel.score.side_effect = lambda s, v: 40 if s is low else 85
@@ -301,7 +301,7 @@ def test_best_score_wins(quota):
 def _scored_kernel(video, scores: dict, subs: dict):
     """构造按字幕对象打分的 mock kernel。"""
     kernel = MagicMock()
-    kernel.scan.return_value = [video]
+    kernel.scan_video.return_value = video
     kernel.refine.return_value = video
     kernel.list_subtitles.return_value = {video: list(subs.values())}
     kernel.score.side_effect = lambda s, v: next(
@@ -381,7 +381,7 @@ def test_all_providers_throttled(quota):
     quota.record_failure("opensubtitles", "timeout")  # 触发熔断
 
     kernel = MagicMock()
-    kernel.scan.return_value = [video]
+    kernel.scan_video.return_value = video
     kernel.refine.return_value = video
 
     cfg = OrchestratorConfig(languages=["en"], providers=["opensubtitles"], min_score=60)
@@ -394,7 +394,7 @@ def test_all_providers_throttled(quota):
 def test_download_failure_does_not_crash(quota):
     video = make_video("/media/show.mkv")
     kernel = MagicMock()
-    kernel.scan.return_value = [video]
+    kernel.scan_video.return_value = video
     kernel.refine.return_value = video
     kernel.list_subtitles.return_value = {video: [make_sub()]}
     kernel.score.return_value = 95
@@ -457,7 +457,7 @@ def test_self_limited_provider_skips_download_level_token(quota, tmp_path):
 
     for name, expected_calls in (("assrt", 0), ("subdl", 1)):
         kernel = MagicMock()
-        kernel.scan.return_value = [video]
+        kernel.scan_video.return_value = video
         kernel.refine.return_value = video
         cfg = OrchestratorConfig(
             languages=["zh"], providers=[name], min_score=60, rate_limits={name: 5},
@@ -504,7 +504,7 @@ def _custom(name: str, score: int = 90, search_error: Exception | None = None,
 def _custom_kernel(path: str):
     video = make_video(path)
     kernel = MagicMock()
-    kernel.scan.return_value = [video]
+    kernel.scan_video.return_value = video
     kernel.refine.return_value = video
     return kernel
 
@@ -950,3 +950,98 @@ def test_disabled_wait_with_real_error_marks_failed(quota, tmp_path):
                              quota_wait_enabled=False)
     orch = DownloadOrchestrator(cfg, kernel, quota, custom_providers={"assrt": source})
     assert orch.download_video(path)[0].status == "failed"
+
+
+# ---------- S14：下载复用库内元数据 ----------
+
+def _cached_meta(path, st, **overrides):
+    from subangler.core.subliminal_adapter import REFINE_VERSION
+    meta = {
+        "mtime_ns": st.st_mtime_ns, "file_size": st.st_size, "refine_ver": REFINE_VERSION,
+        "title": "CachedTitle", "year": 2020, "season": 1, "episode": 2,
+        "video_hash": "aabbccdd", "embedded_langs": "zh,en",
+    }
+    meta.update(overrides)
+    return meta
+
+
+def test_cached_metadata_skips_refine_and_no_directory_scan(quota, tmp_path):
+    import os
+    from subliminal.video import Video
+
+    path = tmp_path / "cached.mkv"
+    path.write_bytes(b"content")
+    st = os.stat(path)
+    real = Video(str(path))
+    kernel = MagicMock()
+    kernel.scan_video.return_value = real
+    kernel.refine.return_value = real
+    kernel.list_subtitles.return_value = {real: []}
+    cfg = OrchestratorConfig(languages=["zh"], providers=[])
+    orch = DownloadOrchestrator(cfg, kernel, quota)
+
+    orch.download_video(str(path), cached=_cached_meta(str(path), st))
+
+    kernel.scan.assert_not_called()
+    kernel.scan_video.assert_called_once_with(str(path))
+    kernel.refine.assert_not_called()
+    assert real.title == "CachedTitle"
+    assert real.hashes == {"opensubtitles": "aabbccdd"}
+    assert {str(lang) for lang in real.subtitle_languages} == {"zh", "en"}
+
+
+def test_cached_metadata_stale_size_falls_back_to_refine(quota, tmp_path):
+    import os
+    from subliminal.video import Video
+
+    path = tmp_path / "stale.mkv"
+    path.write_bytes(b"content")
+    st = os.stat(path)
+    real = Video(str(path))
+    kernel = MagicMock()
+    kernel.scan_video.return_value = real
+    kernel.refine.return_value = real
+    kernel.list_subtitles.return_value = {real: []}
+    orch = DownloadOrchestrator(OrchestratorConfig(languages=["zh"], providers=[]), kernel, quota)
+
+    orch.download_video(str(path), cached=_cached_meta(str(path), st, file_size=st.st_size + 1))
+
+    kernel.refine.assert_called_once_with(real)
+
+
+def test_cached_none_scans_video_and_refines(quota, tmp_path):
+    from subliminal.video import Video
+
+    path = str(tmp_path / "nocache.mkv")
+    real = Video(path)
+    kernel = MagicMock()
+    kernel.scan_video.return_value = real
+    kernel.refine.return_value = real
+    kernel.list_subtitles.return_value = {real: []}
+    orch = DownloadOrchestrator(OrchestratorConfig(languages=["zh"], providers=[]), kernel, quota)
+
+    orch.download_video(path)
+
+    kernel.scan.assert_not_called()
+    kernel.scan_video.assert_called_once_with(path)
+    kernel.refine.assert_called_once()
+
+
+def test_missing_file_falls_back_without_exception(quota, tmp_path):
+    """扫描后文件被移走：os.stat 失败必须回退到 scan_video + refine，不抛。"""
+    from subliminal.video import Video
+
+    path = str(tmp_path / "gone.mkv")  # 不存在
+    real = Video(path)
+    kernel = MagicMock()
+    kernel.scan_video.return_value = real
+    kernel.refine.return_value = real
+    kernel.list_subtitles.return_value = {real: []}
+    orch = DownloadOrchestrator(OrchestratorConfig(languages=["zh"], providers=[]), kernel, quota)
+
+    results = orch.download_video(path, cached=_cached_meta(path, type("S", (), {
+        "st_mtime_ns": 1, "st_size": 2})()))
+
+    assert results == [] or results[0].status != "failed"
+    kernel.scan_video.assert_called_once_with(path)
+    kernel.refine.assert_called_once()

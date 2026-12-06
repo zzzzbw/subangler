@@ -620,7 +620,21 @@ def run_download_batch(ctx: TaskContext, video_ids: list[int], languages: list[s
                        job_id: int | None = None, progress: ProgressCB | None = None) -> dict[str, Any]:
     with ctx.SessionLocal() as session:
         videos = [session.get(Video, vid) for vid in video_ids]
-        videos = [v for v in videos if v]
+        # 任务层兜底：队列里的旧任务可能含失联视频，跳过以免把 missing 覆盖成 needs_attention。
+        videos = [v for v in videos if v and v.status != "missing"]
+        # 指纹完整且解析版本一致时复用库内元数据，下载阶段不再 refine。
+        cached_by_id: dict[int, dict[str, Any] | None] = {}
+        for v in videos:
+            if (v.mtime_ns is not None and v.file_size is not None
+                    and v.refine_ver is not None and v.refine_ver == REFINE_VERSION):
+                cached_by_id[v.id] = {
+                    "mtime_ns": v.mtime_ns, "file_size": v.file_size, "refine_ver": v.refine_ver,
+                    "title": v.title, "year": v.year, "season": v.season,
+                    "episode": v.episode, "video_hash": v.video_hash,
+                    "embedded_langs": v.embedded_langs,
+                }
+            else:
+                cached_by_id[v.id] = None
     total = len(videos)
     current_pct = [0]
 
@@ -659,7 +673,8 @@ def run_download_batch(ctx: TaskContext, video_ids: list[int], languages: list[s
                     select(Subtitle.language).where(Subtitle.video_id == video.id)
                 ).all()
             }
-        batch = orch.download_video(video.path, existing_languages=existing_langs)
+        batch = orch.download_video(video.path, existing_languages=existing_langs,
+                                    cached=cached_by_id.get(video.id))
         # 按视频聚合本次下载结果，决定最终视频状态：
         # 任一语言成功 → has_subtitle；全部语言失败/无候选/低分 → needs_attention（字幕异常）。
         # skipped_existing 不算异常（本就有字幕）。

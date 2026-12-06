@@ -305,7 +305,61 @@ def test_batch_passes_external_subtitle_languages_from_db(ctx):
         orch.download_video.return_value = []
         factory.return_value = orch
         run_download_batch(ctx, [vid])
-        orch.download_video.assert_called_once_with("/media/a.mkv", existing_languages={"zh", "en"})
+        orch.download_video.assert_called_once_with(
+            "/media/a.mkv", existing_languages={"zh", "en"}, cached=None)
+
+
+def test_batch_skips_missing_video(ctx):
+    """S14：队列里的旧任务含失联视频时跳过，不把 missing 覆盖成 needs_attention。"""
+    with ctx.SessionLocal() as session:
+        lib = MediaLibrary(root_path="/media", name="TV")
+        session.add(lib)
+        session.flush()
+        session.add(Video(library_id=lib.id, path="/media/gone.mkv", status="missing"))
+        session.commit()
+        missing_id = session.execute(
+            select(Video.id).where(Video.path == "/media/gone.mkv")
+        ).scalar_one()
+
+    with patch.object(ctx, "orchestrator") as factory:
+        orch = MagicMock()
+        orch.config.languages = ["zh"]
+        orch.download_video.return_value = []
+        factory.return_value = orch
+        result = run_download_batch(ctx, [missing_id])
+
+    orch.download_video.assert_not_called()
+    assert result["total"] == 0
+    with ctx.SessionLocal() as session:
+        assert session.get(Video, missing_id).status == "missing"
+
+
+def test_batch_passes_cached_metadata_from_db(ctx):
+    """S14：指纹完整的视频把库内元数据传给编排层，避免下载时重新 refine。"""
+    from subangler.core.subliminal_adapter import REFINE_VERSION
+    vid = _make_one_video(ctx)
+    with ctx.SessionLocal() as session:
+        session.execute(update(Video).where(Video.id == vid).values(
+            mtime_ns=123456789, file_size=1024, refine_ver=REFINE_VERSION,
+            title="Cached", year=2020, season=1, episode=3,
+            video_hash="deadbeef", embedded_langs="zh,en",
+        ))
+        session.commit()
+
+    with patch.object(ctx, "orchestrator") as factory:
+        orch = MagicMock()
+        orch.config.languages = ["zh"]
+        orch.download_video.return_value = []
+        factory.return_value = orch
+        run_download_batch(ctx, [vid])
+
+    kwargs = orch.download_video.call_args.kwargs
+    assert kwargs["cached"]["mtime_ns"] == 123456789
+    assert kwargs["cached"]["file_size"] == 1024
+    assert kwargs["cached"]["title"] == "Cached"
+    assert kwargs["cached"]["episode"] == 3
+    assert kwargs["cached"]["video_hash"] == "deadbeef"
+    assert kwargs["cached"]["embedded_langs"] == "zh,en"
 
 
 def test_existing_subtitle_kept_as_has_subtitle(ctx):
