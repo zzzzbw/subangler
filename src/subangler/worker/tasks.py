@@ -600,11 +600,14 @@ def run_scan_library(ctx: TaskContext, library_id: int, job_id: int | None = Non
             "auto_download_job_id": auto_download_job_id,
         }
         auto_note = f"，已创建下载任务 #{auto_download_job_id}" if auto_download_job_id else ""
+        # 目录读错时本轮不标失联，必须在任务详情里说清楚，否则用户只看到「失联 0」。
+        unreadable_note = (f"，{len(listing.errors)} 个目录读取失败（本轮未标记失联）"
+                           if listing.errors else "")
         _scan_log(session, job_id, "scan_summary",
                   f"{'增量' if mode == 'incremental' else '全量'}扫描完成：耗时 {summary['duration_s']} 秒，"
                   f"新增 {summary['added']}，变更 {summary['changed']}，复用 {summary['reused']}，"
                   f"失败 {summary['failed']}，失联 {summary['missing']}，跳过 {summary['skipped_unstable']}"
-                  f"{auto_note}",
+                  f"{unreadable_note}{auto_note}",
                   summary)
         lib2 = session.get(MediaLibrary, library_id)
         lib2.last_scan_at = utcnow_naive()

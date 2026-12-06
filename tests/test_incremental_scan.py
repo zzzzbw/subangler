@@ -5,9 +5,9 @@
 §11 行 → 用例：
 - 首次升级补指纹 / 第二次仍无指纹 → test_backfill_*
 - 第二次无变化 / mtime+size 变化 / 仅 mtime 变化 → test_second_scan_*, test_change_*
-- 新增视频 / 全量模式 → test_auto_download_only_scanned_new_videos, test_full_mode_*, test_auto_download_full_*
+- 新增视频 / 全量模式 / 全量重置 needs_attention → test_auto_download_only_scanned_new_videos, test_full_mode_*, test_auto_download_full_*
 - 删除失联 / 恢复 / 历史 missing 不计骤降 / 全失联 → test_missing_*, test_deleted_video_recovers_*, test_historical_*, test_all_rows_*
-- 移动 / 排除规则变化 / 根目录不存在 → test_move_*, test_exclude_pattern_*, test_missing_root_path_fails
+- 移动 / 排除规则变化 / 扫描深度变化 / 根目录不存在 → test_move_*, test_exclude_pattern_*, test_scan_depth_change_*, test_missing_root_path_fails
 - 目录读错 / 单文件 stat 失败 / 正在写入 / 解析中被移走 → test_unreadable_dir_*, test_stat_error_*, test_unstable_*, test_file_removed_during_parse_*
 - 解析失败 → test_parse_failure_*
 - R1/R2 字幕对账 / 语言前缀 / 排序 → test_r1_*, test_r2_*, test_skip_existing_false_*
@@ -476,6 +476,17 @@ def test_needs_attention_reset_when_file_changed(scan_ctx, monkeypatch):
         assert s.execute(_select(_Video)).scalar_one().status == "scanned"
 
 
+def test_full_mode_resets_needs_attention(scan_ctx, monkeypatch):
+    """§11「mode=full」：文件未变也重新解析，needs_attention 重置为推导结果。"""
+    p = _touch_video(scan_ctx, "a.mkv")
+    _scan_ctx_with_fingerprint(scan_ctx, p, status="needs_attention")
+    _mock_scan(scan_ctx, monkeypatch)
+    result = _run_scan_library(scan_ctx, scan_ctx.lib_id, mode="full")
+    assert result["reparsed"] == 1 and result["changed"] == 0
+    with scan_ctx.SessionLocal() as s:
+        assert s.execute(_select(_Video)).scalar_one().status == "scanned"
+
+
 def test_scan_logs_do_not_use_job_log(scan_ctx, monkeypatch):
     p = _touch_video(scan_ctx, "a.mkv")
     _touch_video(scan_ctx, "keep.mkv")
@@ -694,6 +705,24 @@ def test_exclude_pattern_change_does_not_full_rescan(scan_ctx, monkeypatch):
     # 被排除的视频本轮不出现，文件仍在盘上 → 护栏判定不计失联
     assert factory.return_value.scan_videos.call_args_list[-1].args[1] == []
     assert _db_video(scan_ctx, keep).status == "scanned"
+
+
+def test_scan_depth_change_newly_included_counts_as_added(scan_ctx, monkeypatch):
+    """§11「修改扫描深度」：放宽深度后新纳入的文件当新增，不触发全量。"""
+    _touch_video(scan_ctx, "a.mkv")
+    nested = _touch_video(scan_ctx, "sub/b.mkv")
+    with scan_ctx.SessionLocal() as s:
+        s.get(_MediaLibrary, scan_ctx.lib_id).scan_depth = 1
+        s.commit()
+    _mock_scan(scan_ctx, monkeypatch)
+    first = _run_scan_library(scan_ctx, scan_ctx.lib_id)
+    assert first["added"] == 1 and _db_video(scan_ctx, nested) is None
+    with scan_ctx.SessionLocal() as s:
+        s.get(_MediaLibrary, scan_ctx.lib_id).scan_depth = 3
+        s.commit()
+    second = _run_scan_library(scan_ctx, scan_ctx.lib_id)
+    assert second["added"] == 1 and second["reparsed"] == 0
+    assert _db_video(scan_ctx, nested) is not None
 
 
 def test_missing_root_path_fails(scan_ctx, monkeypatch):

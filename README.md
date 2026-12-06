@@ -83,7 +83,7 @@ docker compose -f docker-compose.nas.yml up -d
 ## 测试与验证
 
 ```bash
-python -m pytest -q                 # 336 个测试，全部离线
+python -m pytest -q                 # 338 个测试，全部离线
 bash scripts/verify_m0.sh           # 编译 + 单测 + doctor + 冒烟
 python scripts/verify_m2.py         # 看板 / 候选 / 人工安装 / 启停（TestClient）
 python scripts/verify_m3.py         # SPA 路由 / 静态资源 / 鉴权门禁（子进程）

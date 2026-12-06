@@ -178,6 +178,11 @@ export default function Libraries({ push }: { push: ToastPush }) {
                     <span>移动 {lib.last_scan.moved}</span>
                     <span>发现字幕 {lib.last_scan.subtitles_found}</span>
                     <span>移除字幕 {lib.last_scan.subtitles_removed}</span>
+                    {lib.last_scan.unreadable_dirs?.length ? (
+                      <span className="warn-text" title={lib.last_scan.unreadable_dirs.join('\n')}>
+                        {lib.last_scan.unreadable_dirs.length} 个目录读取失败（本轮未标记失联）
+                      </span>
+                    ) : null}
                   </div>
                 )}
                 {isEditing && (
