@@ -551,6 +551,37 @@ def run_scan_library(ctx: TaskContext, library_id: int, job_id: int | None = Non
                 video.status = _derive_status(session, video.id, has_embedded, skip_existing)
             # 其他情况：不写 status，保留 needs_attention
 
+        # 自动下载候选：本轮新增/变更且最终为 scanned（全量模式为空）。
+        # 失联移回、字幕记录变化、补指纹、版本重解析都不在 added/changed 里，自然排除。
+        auto_ids: list[int] = []
+        if mode == "incremental":
+            for path in sorted(added_paths | changed_paths):
+                video = present_videos.get(path)
+                if video is not None and video.status == "scanned":
+                    auto_ids.append(video.id)
+
+        auto_download_job_id: int | None = None
+        if (auto_ids and job_id is not None
+                and bool(ctx.config_store.get("library.auto_download_after_scan"))):
+            idem = f"scan-auto-download:{job_id}"
+            exists = session.execute(
+                select(Job.id).where(Job.idempotency_key == idem)
+            ).scalar_one_or_none()
+            if exists is None:
+                auto_job = Job(
+                    type="download_batch",
+                    payload_json=json.dumps({
+                        "video_ids": auto_ids,
+                        "languages": ["zh"],
+                        "source_job_id": job_id,
+                    }, ensure_ascii=False),
+                    state="PENDING",
+                    idempotency_key=idem,
+                )
+                session.add(auto_job)
+                session.flush()  # 只拿 id，不 commit——整轮扫描写入同一事务
+                auto_download_job_id = auto_job.id
+
         summary = {
             "mode": mode,
             "duration_s": round(time.monotonic() - started, 2),
@@ -565,12 +596,14 @@ def run_scan_library(ctx: TaskContext, library_id: int, job_id: int | None = Non
             "subtitles_found": subtitles_found,
             "subtitles_removed": subtitles_removed,
             "unreadable_dirs": listing.errors,
-            "auto_download_job_id": None,
+            "auto_download_job_id": auto_download_job_id,
         }
+        auto_note = f"，已创建下载任务 #{auto_download_job_id}" if auto_download_job_id else ""
         _scan_log(session, job_id, "scan_summary",
                   f"{'增量' if mode == 'incremental' else '全量'}扫描完成：耗时 {summary['duration_s']} 秒，"
                   f"新增 {summary['added']}，变更 {summary['changed']}，复用 {summary['reused']}，"
-                  f"失败 {summary['failed']}，失联 {summary['missing']}，跳过 {summary['skipped_unstable']}",
+                  f"失败 {summary['failed']}，失联 {summary['missing']}，跳过 {summary['skipped_unstable']}"
+                  f"{auto_note}",
                   summary)
         lib2 = session.get(MediaLibrary, library_id)
         lib2.last_scan_at = utcnow_naive()

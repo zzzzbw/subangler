@@ -482,3 +482,150 @@ def test_scan_logs_do_not_use_job_log(scan_ctx, monkeypatch):
         assert "scan_summary" in steps
 
 
+def _make_scan_job(scan_ctx) -> int:
+    with scan_ctx.SessionLocal() as s:
+        job = _Job(type="scan_library", payload_json="{}", state="RUNNING")
+        s.add(job)
+        s.commit()
+        return job.id
+
+
+def _mock_scan_langs(scan_ctx, monkeypatch, lang_map):
+    """不同视频返回不同内嵌语言，用于验证自动下载排除带轨视频。"""
+    def fake(root, paths):
+        infos = []
+        for path in paths:
+            infos.append({
+                "path": path, "name": _os.path.basename(path), "title": "T", "year": 2020,
+                "season": None, "episode": None, "hashes": {}, "frame_rate": None,
+                "subtitle_languages": lang_map.get(path, []), "duration": 600,
+            })
+        return infos
+    factory = MagicMock()
+    factory.return_value.scan_videos.side_effect = fake
+    monkeypatch.setattr(scan_ctx, "orchestrator", factory)
+    return factory
+
+
+def _auto_jobs(scan_ctx, job_id):
+    with scan_ctx.SessionLocal() as s:
+        return [j for j in s.execute(
+            _select(_Job).where(_Job.idempotency_key == f"scan-auto-download:{job_id}")
+        ).scalars()]
+
+
+def test_auto_download_only_scanned_new_videos(scan_ctx, monkeypatch):
+    plain = _touch_video(scan_ctx, "plain.mkv")
+    embedded = _touch_video(scan_ctx, "embedded.mkv")
+    job_id = _make_scan_job(scan_ctx)
+    _mock_scan_langs(scan_ctx, monkeypatch, {embedded: ["zh"]})
+    result = _run_scan_library(scan_ctx, scan_ctx.lib_id, job_id=job_id)
+    assert result["auto_download_job_id"] is not None
+    with scan_ctx.SessionLocal() as s:
+        auto = s.get(_Job, result["auto_download_job_id"])
+        payload = _json.loads(auto.payload_json)
+        assert payload["video_ids"] == [_db_video(scan_ctx, plain).id]
+        assert payload["languages"] == ["zh"] and payload["source_job_id"] == job_id
+        assert auto.idempotency_key == f"scan-auto-download:{job_id}"
+        assert auto.state == "PENDING"
+
+
+def test_auto_download_no_candidates(scan_ctx, monkeypatch):
+    embedded = _touch_video(scan_ctx, "embedded.mkv")
+    job_id = _make_scan_job(scan_ctx)
+    _mock_scan_langs(scan_ctx, monkeypatch, {embedded: ["zh"]})
+    result = _run_scan_library(scan_ctx, scan_ctx.lib_id, job_id=job_id)
+    assert result["auto_download_job_id"] is None
+    assert _auto_jobs(scan_ctx, job_id) == []
+
+
+def test_auto_download_disabled(scan_ctx, monkeypatch):
+    _touch_video(scan_ctx, "a.mkv")
+    job_id = _make_scan_job(scan_ctx)
+    scan_ctx.config_store.set("library.auto_download_after_scan", False)
+    _mock_scan(scan_ctx, monkeypatch)
+    result = _run_scan_library(scan_ctx, scan_ctx.lib_id, job_id=job_id)
+    assert result["auto_download_job_id"] is None
+    assert _auto_jobs(scan_ctx, job_id) == []
+
+
+def test_auto_download_no_job_id(scan_ctx, monkeypatch):
+    _touch_video(scan_ctx, "a.mkv")
+    _mock_scan(scan_ctx, monkeypatch)
+    result = _run_scan_library(scan_ctx, scan_ctx.lib_id)
+    assert result["auto_download_job_id"] is None
+
+
+def test_auto_download_excludes_changed_subtitle_and_reparsed(scan_ctx, monkeypatch):
+    """补指纹/字幕变化/版本重解析都不进自动下载；只有 mtime+size 变化才进。"""
+    path = _touch_video(scan_ctx, "a.mkv")
+    _scan_ctx_with_fingerprint(scan_ctx, path, status="needs_attention")
+    # 改文件内容 → changed → 应进自动下载
+    with open(path, "wb") as f:
+        f.write(b"new-content")
+    job_id = _make_scan_job(scan_ctx)
+    _mock_scan(scan_ctx, monkeypatch)
+    result = _run_scan_library(scan_ctx, scan_ctx.lib_id, job_id=job_id)
+    assert result["changed"] == 1 and result["auto_download_job_id"] is not None
+    # 再扫一次，文件未变 → 复用，不建新任务
+    job_id2 = _make_scan_job(scan_ctx)
+    result2 = _run_scan_library(scan_ctx, scan_ctx.lib_id, job_id=job_id2)
+    assert result2["auto_download_job_id"] is None
+    # REFINE_VERSION 升级 → reparsed，不建任务
+    monkeypatch.setattr("subangler.worker.tasks.REFINE_VERSION", _REFINE_VERSION + 1)
+    job_id3 = _make_scan_job(scan_ctx)
+    result3 = _run_scan_library(scan_ctx, scan_ctx.lib_id, job_id=job_id3)
+    assert result3["reparsed"] == 1 and result3["auto_download_job_id"] is None
+
+
+def test_auto_download_full_mode_never_creates(scan_ctx, monkeypatch):
+    for i in range(3):
+        _touch_video(scan_ctx, f"f{i}.mkv")
+    job_id = _make_scan_job(scan_ctx)
+    _mock_scan(scan_ctx, monkeypatch)
+    result = _run_scan_library(scan_ctx, scan_ctx.lib_id, job_id=job_id, mode="full")
+    assert result["added"] == 0 and result["changed"] == 0
+    assert result["auto_download_job_id"] is None
+    assert _auto_jobs(scan_ctx, job_id) == []
+
+
+def test_auto_download_idempotent_same_job(scan_ctx, monkeypatch):
+    _touch_video(scan_ctx, "a.mkv")
+    _touch_video(scan_ctx, "b.mkv")
+    job_id = _make_scan_job(scan_ctx)
+    _mock_scan(scan_ctx, monkeypatch)
+    first = _run_scan_library(scan_ctx, scan_ctx.lib_id, job_id=job_id)
+    second = _run_scan_library(scan_ctx, scan_ctx.lib_id, job_id=job_id)
+    assert first["auto_download_job_id"] is not None
+    assert second["auto_download_job_id"] is None  # 已存在则不重复建
+    assert len(_auto_jobs(scan_ctx, job_id)) == 1
+
+
+def test_auto_download_job_consumable_by_run_download_batch(scan_ctx, monkeypatch):
+    from subangler.core.orchestrator import DownloadOutcome
+    from subangler.worker.tasks import run_download_batch
+    import subangler.worker.tasks as tasks_mod
+
+    _touch_video(scan_ctx, "a.mkv")
+    _touch_video(scan_ctx, "b.mkv")
+    job_id = _make_scan_job(scan_ctx)
+    _mock_scan(scan_ctx, monkeypatch)
+    result = _run_scan_library(scan_ctx, scan_ctx.lib_id, job_id=job_id)
+    auto_id = result["auto_download_job_id"]
+    assert auto_id is not None
+
+    with scan_ctx.SessionLocal() as s:
+        auto = s.get(_Job, auto_id)
+        payload = _json.loads(auto.payload_json)
+
+    fake_orch = MagicMock()
+    fake_orch.download_video.return_value = [DownloadOutcome(
+        video_path="", language="zh", status="downloaded", subtitle_path="/tmp/a.zh.srt")]
+    factory = MagicMock(return_value=fake_orch)
+    monkeypatch.setattr(scan_ctx, "orchestrator", factory)
+    monkeypatch.setattr(tasks_mod, "set_job_state", lambda *a, **k: None)
+    batch = run_download_batch(scan_ctx, payload["video_ids"], payload["languages"], job_id=auto_id)
+    assert batch["downloaded"] == len(payload["video_ids"])
+    assert fake_orch.download_video.call_count == len(payload["video_ids"])
+
+
