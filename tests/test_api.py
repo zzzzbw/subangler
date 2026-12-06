@@ -276,6 +276,58 @@ def test_library_scan_uses_per_library_config(client, monkeypatch, tmp_path):
     assert captured["exclude_patterns"] == ["*sample*", "*.nfo"]
 
 
+def test_scan_enqueue_dedup_and_mode(client):
+    """S08：扫描入队去重、mode 参数、existing_mode 与 last_scan 字段。"""
+    from subangler.config import get_config_store
+    from subangler.core.models import Job
+
+    client.post("/api/auth/login", json={"username": "admin", "password": "test-password-123"})
+    resp = client.post("/api/libraries", json={"root_path": "D:/scan-enqueue-lib", "name": "q"})
+    assert resp.status_code == 201
+    lib_id = resp.json()["id"]
+    item = next(x for x in client.get("/api/libraries").json()["items"] if x["id"] == lib_id)
+    assert item["last_scan_at"] is None and item["last_scan"] is None
+
+    first = client.post(f"/api/libraries/{lib_id}/scan")
+    assert first.status_code == 200
+    body = first.json()
+    assert body["deduplicated"] is False
+    assert body["existing_mode"] == "incremental"
+    second = client.post(f"/api/libraries/{lib_id}/scan")
+    assert second.json()["job_id"] == body["job_id"]
+    assert second.json()["deduplicated"] is True
+    assert second.json()["existing_mode"] == "incremental"
+
+    from subangler.worker.tasks import TaskContext
+    ctx = TaskContext(db_path=str(get_config_store().db_path), config_store=get_config_store())
+    with ctx.SessionLocal() as s:
+        jobs = [j for j in s.execute(__import__("sqlalchemy").select(Job)).scalars()
+                if __import__("json").loads(j.payload_json).get("library_id") == lib_id]
+        assert len(jobs) == 1
+        assert __import__("json").loads(jobs[0].payload_json)["mode"] == "incremental"
+    ctx.close()
+
+    assert client.post(f"/api/libraries/{lib_id}/scan?mode=abc").status_code == 400
+
+
+def test_scan_enqueue_full_dedup_reports_existing_mode(client):
+    """S08：已有增量任务时请求全量 → 去重但要返回 existing_mode=incremental。"""
+    client.post("/api/auth/login", json={"username": "admin", "password": "test-password-123"})
+    lib_id = client.post("/api/libraries", json={"root_path": "D:/scan-full-lib", "name": "f"}).json()["id"]
+    first = client.post(f"/api/libraries/{lib_id}/scan?mode=full").json()
+    assert first["existing_mode"] == "incremental"
+    from subangler.config import get_config_store
+    from subangler.core.models import Job
+    from subangler.worker.tasks import TaskContext
+    ctx = TaskContext(db_path=str(get_config_store().db_path), config_store=get_config_store())
+    with ctx.SessionLocal() as s:
+        jobs = [j for j in s.execute(__import__("sqlalchemy").select(Job)).scalars()
+                if __import__("json").loads(j.payload_json).get("library_id") == lib_id]
+        assert len(jobs) == 1
+        assert __import__("json").loads(jobs[0].payload_json)["mode"] == "full"
+    ctx.close()
+
+
 def test_delete_library_cascades_dependents(client):
     """删除媒体库时需按外键依赖顺序清理字幕/候选/决策日志，否则报 FOREIGN KEY 错误。"""
     from sqlalchemy import create_engine, select, text

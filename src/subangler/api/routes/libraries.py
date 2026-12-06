@@ -13,8 +13,8 @@ from pydantic import BaseModel
 from sqlalchemy import delete, select
 
 from ...auth import require_user
-from ...core.models import CandidateRow, DecisionLog, Job, MediaLibrary, Subtitle, Video
-from ...worker.tasks import TaskContext
+from ...core.models import CandidateRow, DecisionLog, MediaLibrary, Subtitle, Video
+from ...worker.tasks import TaskContext, enqueue_scan
 from ..deps import get_ctx
 
 router = APIRouter(prefix="/api/libraries", tags=["libraries"], dependencies=[Depends(require_user)])
@@ -44,6 +44,8 @@ def _library_item(r: MediaLibrary) -> dict:
         "scan_depth": r.scan_depth,
         "exclude_patterns": _patterns(r.exclude_patterns),
         "enabled": r.enabled,
+        "last_scan_at": r.last_scan_at.isoformat() + "Z" if r.last_scan_at else None,
+        "last_scan": json.loads(r.last_scan_json) if r.last_scan_json else None,
     }
 
 
@@ -176,15 +178,25 @@ def update_library(library_id: int, payload: LibraryUpdate, ctx: TaskContext = D
 
 
 @router.post("/{library_id}/scan")
-def trigger_scan(library_id: int, ctx: TaskContext = Depends(get_ctx)) -> dict:
+def trigger_scan(library_id: int, mode: str = Query(default="incremental"),
+                 ctx: TaskContext = Depends(get_ctx)) -> dict:
+    if mode not in {"incremental", "full"}:
+        raise HTTPException(status_code=400, detail="mode 仅支持 incremental 或 full")
     with ctx.SessionLocal() as session:
         if not session.get(MediaLibrary, library_id):
             raise HTTPException(status_code=404, detail="媒体库不存在")
-        job = Job(type="scan_library", payload_json=json.dumps({"library_id": library_id}), state="PENDING")
-        session.add(job)
-        session.commit()
-        session.refresh(job)
-    return {"job_id": job.id}
+        job, created = enqueue_scan(session, library_id, mode)
+        existing_mode = "incremental"
+        if not created:
+            try:
+                existing_mode = json.loads(job.payload_json or "{}").get("mode", "incremental")
+            except (ValueError, TypeError):
+                existing_mode = "incremental"
+    return {
+        "job_id": job.id,
+        "deduplicated": not created,
+        "existing_mode": existing_mode,
+    }
 
 
 @router.delete("/{library_id}")

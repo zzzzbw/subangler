@@ -106,7 +106,8 @@ class WorkerRunner:
 
         try:
             if job_type == "scan_library":
-                run_scan_library(self.ctx, int(payload["library_id"]), job_id, progress)
+                run_scan_library(self.ctx, int(payload["library_id"]), job_id, progress,
+                                 mode=payload.get("mode", "incremental"))
             elif job_type == "download_batch":
                 run_download_batch(
                     self.ctx,
@@ -120,4 +121,6 @@ class WorkerRunner:
                               error_message=f"未知任务类型: {job_type}")
         except Exception as exc:  # noqa: BLE001
             logger.exception("job %s failed", job_id)
-            set_job_state(self.ctx, job_id, "FAILED", error_code="EXCEPTION", error_message=str(exc))
+            set_job_state(self.ctx, job_id, "FAILED",
+                          error_code=getattr(exc, "error_code", None) or "EXCEPTION",
+                          error_message=str(exc))

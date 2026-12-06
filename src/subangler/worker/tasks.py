@@ -173,6 +173,36 @@ def set_job_state(ctx: TaskContext, job_id: int, state: str, progress: int | Non
         session.commit()
 
 
+def enqueue_scan(session, library_id: int, mode: str = "incremental") -> tuple[Job, bool]:
+    """扫描任务入队：同一库已有 PENDING/RUNNING 的扫描则复用，不重复建任务。
+
+    去重不区分 mode：两个扫描任务会互相覆盖状态。调用方可从 payload 读出
+    existing_mode，在显式要求全量却被去重时提示用户。
+    """
+    pending = session.execute(
+        select(Job).where(
+            Job.type == "scan_library",
+            Job.state.in_(("PENDING", "RUNNING")),
+        ).order_by(Job.id)
+    ).scalars().all()
+    for job in pending:
+        try:
+            payload = json.loads(job.payload_json or "{}")
+        except (ValueError, TypeError):
+            continue
+        if payload.get("library_id") == library_id:
+            return job, False
+    job = Job(
+        type="scan_library",
+        payload_json=json.dumps({"library_id": library_id, "mode": mode}, ensure_ascii=False),
+        state="PENDING",
+    )
+    session.add(job)
+    session.commit()
+    session.refresh(job)
+    return job, True
+
+
 def _job_log(ctx: TaskContext, job_id: int | None, step: str, reason: str,
              candidates: dict[str, Any] | None = None) -> None:
     """写一条任务级决策日志，供任务详情展示。"""

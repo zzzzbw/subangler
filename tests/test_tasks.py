@@ -63,6 +63,34 @@ def test_set_job_state_writes_finished_at(ctx):
         assert session.get(Job, job_id).finished_at is None
 
 
+def test_scan_error_code_surfaces_on_job(ctx, tmp_path, monkeypatch):
+    """S08：run_scan_library 抛 ScanError 后，runner 失败分支要把 error_code 落到任务。"""
+    from subangler.worker.tasks import ScanError
+
+    root = tmp_path / "empty-lib"
+    root.mkdir()
+    with ctx.SessionLocal() as session:
+        lib = MediaLibrary(root_path=str(root), name="TV")
+        session.add(lib)
+        session.flush()
+        session.add(Video(library_id=lib.id, path=str(root / "gone.mkv"), status="scanned"))
+        session.add(Job(type="scan_library", payload_json="{}", state="RUNNING"))
+        session.commit()
+        lib_id, job_id = lib.id, session.execute(__import__("sqlalchemy").select(Job)).scalar_one().id
+
+    # 模拟 runner 失败分支（S08 改动：error_code 取自异常）
+    try:
+        run_scan_library(ctx, lib_id, job_id)
+    except Exception as exc:
+        set_job_state(ctx, job_id, "FAILED",
+                      error_code=getattr(exc, "error_code", None) or "EXCEPTION",
+                      error_message=str(exc))
+    with ctx.SessionLocal() as session:
+        job = session.get(Job, job_id)
+        assert job.state == "FAILED"
+        assert job.error_code == "LIBRARY_EMPTY"
+
+
 def fake_video(path, langs=None):
     v = MagicMock()
     v.name = path.rsplit("/", 1)[-1]
