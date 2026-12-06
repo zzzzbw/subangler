@@ -72,20 +72,23 @@ def fake_video(path, langs=None):
     return v
 
 
-def test_scan_library_persists_videos(ctx):
-    video = fake_video("/media/Show.S01E01.mkv")
+def test_scan_library_persists_videos(ctx, tmp_path):
+    root = tmp_path / "media"
+    root.mkdir()
+    (root / "Show.S01E01.mkv").touch()
     with ctx.SessionLocal() as session:
-        lib = MediaLibrary(root_path="/media", name="TV")
+        lib = MediaLibrary(root_path=str(root), name="TV")
         session.add(lib)
         session.commit()
         lib_id = lib.id
 
     with patch.object(ctx, "orchestrator") as mock_orch_factory:
         orch = MagicMock()
-        orch.scan_library.return_value = [{
-            "path": "/media/Show.S01E01.mkv", "name": "Show.S01E01.mkv",
+        orch.scan_videos.return_value = [{
+            "path": str(root / "Show.S01E01.mkv"), "name": "Show.S01E01.mkv",
             "title": "Show", "year": 2026, "season": 1, "episode": 1,
             "hashes": {}, "frame_rate": 23.976, "subtitle_languages": [],
+            "duration": 600,
         }]
         mock_orch_factory.return_value = orch
         result = run_scan_library(ctx, lib_id)
@@ -95,22 +98,28 @@ def test_scan_library_persists_videos(ctx):
         rows = session.execute(select(Video)).scalars().all()
         assert len(rows) == 1
         assert rows[0].season == 1 and rows[0].episode == 1
+        assert rows[0].mtime_ns is not None and rows[0].file_size is not None
 
 
-def test_scan_library_passes_job_id_to_orchestrator(ctx):
+def test_scan_library_passes_job_id_to_orchestrator(ctx, tmp_path):
+    root = tmp_path / "media"
+    root.mkdir()
     with ctx.SessionLocal() as session:
-        lib = MediaLibrary(root_path="/media", name="TV")
+        lib = MediaLibrary(root_path=str(root), name="TV")
         session.add(lib)
+        session.flush()
+        job = Job(type="scan_library", payload_json="{}", state="RUNNING")
+        session.add(job)
         session.commit()
-        lib_id = lib.id
+        lib_id, job_id = lib.id, job.id
 
     with patch.object(ctx, "orchestrator") as mock_orch_factory:
         orch = MagicMock()
-        orch.scan_library.return_value = []
+        orch.scan_videos.return_value = []
         mock_orch_factory.return_value = orch
-        run_scan_library(ctx, lib_id, job_id=77)
+        run_scan_library(ctx, lib_id, job_id=job_id)
 
-    assert mock_orch_factory.call_args.kwargs["job_id"] == 77
+    assert mock_orch_factory.call_args.kwargs["job_id"] == job_id
 
 
 def test_download_batch_updates_video_status(ctx):

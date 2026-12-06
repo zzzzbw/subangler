@@ -58,43 +58,48 @@ def test_status_filters_distinguish_embedded_and_external(client):
     assert client.get("/api/videos?status=external").json()["total"] == 1
 
 
-def _scan(ctx, lib_id, subtitle_languages):
+def _scan(ctx, lib_id, subtitle_languages, tmp_path=None):
+    """增量扫描：tmp_path 建真实视频文件，scan_videos mock 返回解析信息。"""
+    root = tmp_path
+    path = str(root / "a.mkv")
     with patch.object(ctx, "orchestrator") as factory:
         orch = MagicMock()
-        orch.scan_library.return_value = [{
-            "path": "/media/a.mkv", "name": "a.mkv", "title": "A",
-            "subtitle_languages": subtitle_languages,
+        orch.scan_videos.return_value = [{
+            "path": path, "name": "a.mkv", "title": "A",
+            "subtitle_languages": subtitle_languages, "duration": 600,
         }]
         factory.return_value = orch
         run_scan_library(ctx, lib_id)
 
 
-def test_scan_marks_embedded_subtitle_separately(ctx):
+def test_scan_marks_embedded_subtitle_separately(ctx, tmp_path):
+    (tmp_path / "a.mkv").touch()
     with ctx.SessionLocal() as session:
-        lib = MediaLibrary(root_path="/media")
+        lib = MediaLibrary(root_path=str(tmp_path))
         session.add(lib)
         session.commit()
         lib_id = lib.id
-    _scan(ctx, lib_id, ["zh", "en"])
+    _scan(ctx, lib_id, ["zh", "en"], tmp_path)
     with ctx.SessionLocal() as session:
         v = session.execute(select(Video)).scalar_one()
         assert v.status == "embedded_subtitle"
         assert v.embedded_langs == "zh,en"
 
 
-def test_scan_preserves_external_subtitle_status(ctx):
+def test_scan_preserves_external_subtitle_status(ctx, tmp_path):
+    (tmp_path / "a.mkv").touch()
     with ctx.SessionLocal() as session:
-        lib = MediaLibrary(root_path="/media")
+        lib = MediaLibrary(root_path=str(tmp_path))
         session.add(lib)
         session.flush()
-        video = Video(library_id=lib.id, path="/media/a.mkv", status="has_subtitle")
+        video = Video(library_id=lib.id, path=str(tmp_path / "a.mkv"), status="has_subtitle")
         session.add(video)
         session.flush()
-        session.add(Subtitle(video_id=video.id, language="zh", path="/media/a.zh.srt"))
+        session.add(Subtitle(video_id=video.id, language="zh", path=str(tmp_path / "a.zh.srt")))
         session.commit()
         lib_id = lib.id
-    # 重扫时没有内嵌轨（旧逻辑会把它改回 scanned）
-    _scan(ctx, lib_id, [])
+    # 重扫时没有内嵌轨（有外挂字幕记录，应保持 has_subtitle）
+    _scan(ctx, lib_id, [], tmp_path)
     with ctx.SessionLocal() as session:
         v = session.execute(select(Video)).scalar_one()
         assert v.status == "has_subtitle"

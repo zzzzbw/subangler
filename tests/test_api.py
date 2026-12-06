@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -243,31 +244,34 @@ def test_browse_directories_root_and_errors(client, tmp_path):
     assert "不是目录" in resp.json()["detail"]
 
 
-def test_library_scan_uses_per_library_config(client, monkeypatch):
-    """扫描任务应把每库的深度/排除规则传给 orchestrator。"""
+def test_library_scan_uses_per_library_config(client, monkeypatch, tmp_path):
+    """扫描任务应把每库的深度/排除规则传给 walk_once。"""
     from subangler.worker import tasks
 
     client.post("/api/auth/login", json={"username": "admin", "password": "test-password-123"})
+    root = tmp_path / "scan-config-lib"
+    root.mkdir()
     resp = client.post("/api/libraries", json={
-        "root_path": "/media/scan-config-lib", "scan_depth": 3,
+        "root_path": str(root), "scan_depth": 3,
         "exclude_patterns": ["*sample*", "*.nfo"],
     })
     lib_id = resp.json()["id"]
 
     captured = {}
+    real_walk = tasks.walk_once
 
-    class FakeOrch:
-        def scan_library(self, root, *, scan_depth=None, exclude_patterns=None):
-            captured.update(root=root, scan_depth=scan_depth, exclude_patterns=exclude_patterns)
-            return []
+    def fake_walk(path, *, scan_depth=None, exclude_patterns=None):
+        captured.update(root=str(path), scan_depth=scan_depth, exclude_patterns=exclude_patterns)
+        return real_walk(path, scan_depth=scan_depth, exclude_patterns=exclude_patterns)
 
     # 直接构造 TaskContext，避免 worker 线程；验证 run_scan_library 的取值逻辑。
     from subangler.config import get_config_store
     ctx = tasks.TaskContext(db_path=str(get_config_store().db_path), config_store=get_config_store())
-    monkeypatch.setattr(ctx, "orchestrator", lambda progress=None, job_id=None: FakeOrch())
+    monkeypatch.setattr(tasks, "walk_once", fake_walk)
+    monkeypatch.setattr(ctx, "orchestrator", lambda progress=None, job_id=None, **kw: MagicMock())
     tasks.run_scan_library(ctx, lib_id)
 
-    assert captured["root"] == "/media/scan-config-lib"
+    assert captured["root"] == str(root)
     assert captured["scan_depth"] == 3
     assert captured["exclude_patterns"] == ["*sample*", "*.nfo"]
 

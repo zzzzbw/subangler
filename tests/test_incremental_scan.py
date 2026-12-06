@@ -97,3 +97,215 @@ def test_ensure_schema_adds_incremental_columns_idempotently(tmp_path):
         assert c.execute(text("SELECT name FROM media_library WHERE id = 1")).scalar_one() == "旧库"
         assert c.execute(text("SELECT path FROM video WHERE id = 1")).scalar_one() == "/legacy/a.mkv"
     engine.dispose()
+
+
+import json as _json
+import os as _os
+from unittest.mock import MagicMock, patch
+
+import pytest as _pytest
+
+from subangler.config import ConfigStore as _ConfigStore
+from subangler.core.models import Job as _Job
+from subangler.core.models import MediaLibrary as _MediaLibrary
+from subangler.core.models import Subtitle as _Subtitle
+from subangler.core.models import Video as _Video
+from subangler.core.subliminal_adapter import REFINE_VERSION as _REFINE_VERSION
+from subangler.worker.tasks import ScanError as _ScanError
+from subangler.worker.tasks import TaskContext as _TaskContext
+from subangler.worker.tasks import run_scan_library as _run_scan_library
+from sqlalchemy import select as _select
+
+
+@_pytest.fixture
+def scan_ctx(tmp_path, monkeypatch):
+    monkeypatch.setenv("ADMIN_USERNAME", "admin")
+    monkeypatch.setenv("ADMIN_PASSWORD", "test-pass-123")
+    db = tmp_path / "app.db"
+    store = _ConfigStore(db_path=db, secret_path=tmp_path / "secret.key")
+    c = _TaskContext(db_path=str(db), config_store=store)
+    c.root = tmp_path / "library"
+    c.root.mkdir()
+    with c.SessionLocal() as s:
+        lib = _MediaLibrary(root_path=str(c.root), name="lib")
+        s.add(lib); s.commit()
+        c.lib_id = lib.id
+    yield c
+    c.close()
+
+
+def _touch_video(scan_ctx, rel: str) -> str:
+    p = scan_ctx.root / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.touch()
+    return str(p)
+
+
+def _mock_scan(scan_ctx, monkeypatch, *, duration=600, langs=None,
+               mutator=None, parse_error=None):
+    """patch ctx.orchestrator，scan_videos 按入参路径生成 info。"""
+    def fake_scan(root, paths):
+        infos = []
+        for i, path in enumerate(paths):
+            if parse_error is not None and i == 0:
+                infos.append({"path": path, "parse_error": parse_error})
+                continue
+            if mutator:
+                mutator(path)
+            infos.append({
+                "path": path, "name": _os.path.basename(path), "title": "T", "year": 2020,
+                "season": None, "episode": None, "hashes": {}, "frame_rate": None,
+                "subtitle_languages": langs or [], "duration": duration,
+            })
+        return infos
+    factory = MagicMock()
+    factory.return_value.scan_videos.side_effect = fake_scan
+    monkeypatch.setattr(scan_ctx, "orchestrator", factory)
+    return factory
+
+
+def _db_video(scan_ctx, path):
+    with scan_ctx.SessionLocal() as s:
+        return s.execute(_select(_Video).where(_Video.library_id == scan_ctx.lib_id, _Video.path == path)).scalar_one_or_none()
+
+
+def test_second_scan_no_changes_reuses_all(scan_ctx, monkeypatch):
+    p = _touch_video(scan_ctx, "a.mkv")
+    factory = _mock_scan(scan_ctx, monkeypatch)
+    first = _run_scan_library(scan_ctx, scan_ctx.lib_id)
+    assert first["added"] == 1
+    second = _run_scan_library(scan_ctx, scan_ctx.lib_id)
+    assert second["reused"] == 1 and second["added"] == 0 and second["changed"] == 0
+    assert factory.return_value.scan_videos.call_args_list[-1].args[1] == []
+
+
+def test_change_mtime_or_size_is_changed(scan_ctx, monkeypatch):
+    p = _touch_video(scan_ctx, "a.mkv")
+    _mock_scan(scan_ctx, monkeypatch)
+    _run_scan_library(scan_ctx, scan_ctx.lib_id)
+    _os.utime(p, ns=(2_000_000_000_000, 2_000_000_000_000))
+    result = _run_scan_library(scan_ctx, scan_ctx.lib_id)
+    assert result["changed"] == 1 and result["added"] == 0
+
+
+def test_refine_version_bump_is_reparsed_not_changed(scan_ctx, monkeypatch):
+    p = _touch_video(scan_ctx, "a.mkv")
+    _mock_scan(scan_ctx, monkeypatch)
+    _run_scan_library(scan_ctx, scan_ctx.lib_id)
+    monkeypatch.setattr("subangler.worker.tasks.REFINE_VERSION", _REFINE_VERSION + 1)
+    result = _run_scan_library(scan_ctx, scan_ctx.lib_id)
+    assert result["changed"] == 0 and result["reparsed"] == 1
+
+
+def test_full_mode_forces_zero_changed_and_no_added(scan_ctx, monkeypatch):
+    for i in range(3):
+        _touch_video(scan_ctx, f"f{i}.mkv")
+    _mock_scan(scan_ctx, monkeypatch)
+    result = _run_scan_library(scan_ctx, scan_ctx.lib_id, mode="full")
+    assert result["added"] == 0 and result["changed"] == 0 and result["reparsed"] == 3
+
+
+def test_backfill_on_first_scan_writes_current_version(scan_ctx, monkeypatch):
+    p = _touch_video(scan_ctx, "old.mkv")
+    st = _os.stat(p)
+    # 模拟历史行：无指纹，mtime 早于上次成功扫描时间
+    with scan_ctx.SessionLocal() as s:
+        s.add(_Video(library_id=scan_ctx.lib_id, path=p, status="scanned",
+                     mtime_ns=None, file_size=None, refine_ver=None))
+        s.add(_Job(type="scan_library", payload_json=_json.dumps({"library_id": scan_ctx.lib_id}),
+                   state="SUCCESS", finished_at=__import__("datetime").datetime.now()))
+        s.commit()
+    factory = _mock_scan(scan_ctx, monkeypatch)
+    result = _run_scan_library(scan_ctx, scan_ctx.lib_id)
+    assert result["added"] == 0 and result["reused"] == 1
+    assert factory.return_value.scan_videos.call_args_list[-1].args[1] == []
+    v = _db_video(scan_ctx, p)
+    assert v.refine_ver == _REFINE_VERSION and v.mtime_ns == st.st_mtime_ns
+
+
+def test_backfill_not_repeated_on_second_scan(scan_ctx, monkeypatch):
+    p = _touch_video(scan_ctx, "old.mkv")
+    with scan_ctx.SessionLocal() as s:
+        s.add(_Video(library_id=scan_ctx.lib_id, path=p, status="scanned",
+                     mtime_ns=None, file_size=None, refine_ver=None))
+        s.commit()
+    _mock_scan(scan_ctx, monkeypatch)
+    _run_scan_library(scan_ctx, scan_ctx.lib_id)  # first_scan: 补指纹（无 last_ok，走 parse）
+    # 第二次仍无指纹且文件未变 → 必须进入解析（不补指纹）
+    factory = _mock_scan(scan_ctx, monkeypatch)
+    result = _run_scan_library(scan_ctx, scan_ctx.lib_id)
+    # last_scan_json 已非空 → first_scan=False，不会补指纹；指纹已写好 → 走复用
+    assert factory.return_value.scan_videos.called
+
+
+def test_parse_failure_does_not_write_fingerprint(scan_ctx, monkeypatch):
+    p = _touch_video(scan_ctx, "bad.mkv")
+    _mock_scan(scan_ctx, monkeypatch, parse_error="cannot parse")
+    result = _run_scan_library(scan_ctx, scan_ctx.lib_id)
+    assert result["failed"] == 1
+    assert _db_video(scan_ctx, p) is None
+
+
+def test_unstable_file_skipped(scan_ctx, monkeypatch):
+    p = _touch_video(scan_ctx, "writing.mkv")
+    def mutate(path):
+        with open(path, "ab") as f:
+            f.write(b"x")
+    _mock_scan(scan_ctx, monkeypatch, mutator=mutate)
+    result = _run_scan_library(scan_ctx, scan_ctx.lib_id)
+    assert result["skipped_unstable"] == 1 and result["added"] == 0
+
+
+def test_guard_empty_library(scan_ctx, monkeypatch):
+    _touch_video(scan_ctx, "a.mkv")
+    with scan_ctx.SessionLocal() as s:
+        s.add(_Video(library_id=scan_ctx.lib_id, path="/gone/a.mkv", status="scanned"))
+        s.commit()
+    # 清空目录
+    for f in scan_ctx.root.iterdir():
+        f.unlink()
+    _mock_scan(scan_ctx, monkeypatch)
+    with _pytest.raises(_ScanError) as ei:
+        _run_scan_library(scan_ctx, scan_ctx.lib_id)
+    assert ei.value.error_code == "LIBRARY_EMPTY"
+
+
+def _seed_videos(scan_ctx, monkeypatch, count=10):
+    """先建文件并扫描入库，返回文件路径列表。"""
+    paths = [_touch_video(scan_ctx, f"e{i}.mkv") for i in range(count)]
+    _mock_scan(scan_ctx, monkeypatch)
+    _run_scan_library(scan_ctx, scan_ctx.lib_id)
+    return paths
+
+
+def test_guard_sudden_drop_uses_min_5(scan_ctx, monkeypatch):
+    paths = _seed_videos(scan_ctx, monkeypatch, 10)
+    for p in paths[:7]:
+        _os.unlink(p)  # 失联 7 >= max(5, 3) → 触发
+    _mock_scan(scan_ctx, monkeypatch)
+    with _pytest.raises(_ScanError) as ei:
+        _run_scan_library(scan_ctx, scan_ctx.lib_id)
+    assert ei.value.error_code == "STORAGE_NOT_READY"
+
+
+def test_guard_sudden_drop_below_min_not_triggered(scan_ctx, monkeypatch):
+    paths = _seed_videos(scan_ctx, monkeypatch, 10)
+    for p in paths[:3]:
+        _os.unlink(p)  # 失联 3 < max(5, 3) → 不触发
+    _mock_scan(scan_ctx, monkeypatch)
+    result = _run_scan_library(scan_ctx, scan_ctx.lib_id)
+    assert result["mode"] == "incremental"
+
+
+def test_guard_full_mode_skips_empty(scan_ctx, monkeypatch):
+    _touch_video(scan_ctx, "a.mkv")
+    with scan_ctx.SessionLocal() as s:
+        s.add(_Video(library_id=scan_ctx.lib_id, path="/gone/a.mkv", status="scanned"))
+        s.commit()
+    for f in scan_ctx.root.iterdir():
+        f.unlink()
+    _mock_scan(scan_ctx, monkeypatch)
+    result = _run_scan_library(scan_ctx, scan_ctx.lib_id, mode="full")
+    assert result["mode"] == "full"
+
+

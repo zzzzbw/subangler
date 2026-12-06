@@ -8,8 +8,10 @@ from __future__ import annotations
 import json
 import logging
 import math
+import os
 import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -21,7 +23,7 @@ from ..core.db import make_engine, utcnow_naive
 from ..core.models import Base, CandidateRow, DecisionLog, Job, MediaLibrary, Subtitle, Video, ensure_schema
 from ..core.orchestrator import DownloadOutcome, DownloadOrchestrator, OrchestratorConfig
 from ..core.quota import QuotaManager
-from ..core.subliminal_adapter import SubliminalKernel
+from ..core.subliminal_adapter import REFINE_VERSION, SubliminalKernel, walk_once
 from ..providers.custom.factory import build_custom_providers
 
 logger = logging.getLogger(__name__)
@@ -185,8 +187,58 @@ def _outcome_reason(outcome: DownloadOutcome) -> str:
     return outcome.reason or outcome.status
 
 
+class ScanError(ValueError):
+    """护栏未通过：任务 FAILED，错误码落到 Job.error_code。"""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.error_code = code
+
+
+def _last_successful_scan_time(ctx: TaskContext, library_id: int) -> datetime | None:
+    """该库最近一次成功扫描的时间（naive UTC）；无记录时回退到库内最大更新时间。"""
+    with ctx.SessionLocal() as session:
+        jobs = session.execute(
+            select(Job).where(Job.type == "scan_library", Job.state == "SUCCESS")
+            .order_by(Job.finished_at.desc()).limit(50)
+        ).scalars().all()
+        for job in jobs:
+            try:
+                payload = json.loads(job.payload_json or "{}")
+            except (ValueError, TypeError):
+                continue
+            if payload.get("library_id") == library_id:
+                return job.finished_at or job.created_at
+        max_updated = session.execute(
+            select(Video.updated_at).where(Video.library_id == library_id)
+            .order_by(Video.updated_at.desc()).limit(1)
+        ).scalar_one_or_none()
+        return max_updated
+
+
+def _scan_log(session, job_id: int | None, step: str, reason: str,
+              candidates: dict[str, Any] | None = None) -> None:
+    """在调用方的事务里写日志：不新开 session、不 commit（避免抢写锁）。"""
+    if job_id is None:
+        return
+    session.add(DecisionLog(
+        job_id=job_id, step=step, reason=reason,
+        candidate_json=json.dumps(candidates, ensure_ascii=False) if candidates is not None else None,
+    ))
+
+
 def run_scan_library(ctx: TaskContext, library_id: int, job_id: int | None = None,
-                     progress: ProgressCB | None = None) -> dict[str, Any]:
+                     progress: ProgressCB | None = None, *, mode: str = "incremental") -> dict[str, Any]:
+    """增量/全量扫描媒体库：一次遍历 + 指纹比对 + 单写事务。
+
+    顺序：短事务读快照 → 唯一一次遍历 → 护栏 → 分类 → 解析 → 解析后复查 →
+    单写事务（upsert / S05 失联与移动 / S06 对账与状态 / S13 自动下载） → commit → 写任务状态。
+    """
+    started = time.monotonic()
+    if mode not in {"incremental", "full"}:
+        raise ValueError(f"不支持的扫描模式: {mode}")
+
+    # 事务 1：读库配置与库内快照，立即关闭。
     with ctx.SessionLocal() as session:
         lib = session.get(MediaLibrary, library_id)
         if not lib:
@@ -199,27 +251,103 @@ def run_scan_library(ctx: TaskContext, library_id: int, job_id: int | None = Non
                 exclude_patterns = []
         except (ValueError, TypeError):
             exclude_patterns = []
-    orch = ctx.orchestrator(progress, job_id=job_id)
-    videos = orch.scan_library(root, scan_depth=scan_depth, exclude_patterns=exclude_patterns)
+        first_scan = lib.last_scan_json is None
+        rows = {
+            v.path: (v.id, v.mtime_ns, v.file_size, v.refine_ver, v.status, v.title, v.updated_at)
+            for v in session.execute(select(Video).where(Video.library_id == library_id)).scalars()
+        }
 
-    # 已有外挂字幕记录的视频，重扫时不能被改回 scanned；外挂字幕优先于内嵌轨判定。
-    skip_existing = bool(ctx.config_store.get("output.skip_existing"))
-    added = 0
-    updated = 0
+    listing = walk_once(root, scan_depth=scan_depth, exclude_patterns=exclude_patterns)
+
+    # 护栏：空库优先于读错；历史 missing 行不参与分子分母。
+    non_missing = {p: info for p, info in rows.items() if info[4] != "missing"}
+    if mode == "incremental":
+        if non_missing and not listing.videos:
+            raise ScanError("LIBRARY_EMPTY", "未发现任何视频，存储可能未就绪，本轮未更新")
+        not_seen = set(non_missing) - set(listing.videos)
+        not_seen -= set(listing.stat_errors)
+        not_seen = {p for p in not_seen if not os.path.exists(p)}
+        if non_missing:
+            limit = max(5, int(0.3 * len(non_missing)))
+            if len(not_seen) >= limit:
+                pct = round(len(not_seen) * 100 / len(non_missing))
+                raise ScanError("STORAGE_NOT_READY",
+                                f"本轮有 {len(not_seen)} 个视频（{pct}%）未出现，疑似存储未就绪，"
+                                "本轮未更新。如确认文件已移走，请执行全量扫描")
+
+    # 分类：reused / backfill / to_refine。
+    last_ok = _last_successful_scan_time(ctx, library_id)
+    reused = 0
+    backfill_paths: set[str] = set()
+    to_refine: list[str] = []
+    for path, (mtime_ns, size) in listing.videos.items():
+        row = rows.get(path)
+        fingerprint = None
+        if row:
+            _, db_mtime, db_size, db_ver, *_ = row
+            fingerprint = (db_mtime, db_size, db_ver)
+        if mode == "incremental" and fingerprint == (mtime_ns, size, REFINE_VERSION):
+            reused += 1
+        elif (mode == "incremental" and first_scan and row and row[1] is None
+              and last_ok is not None
+              and datetime.fromtimestamp(mtime_ns / 1_000_000_000, tz=timezone.utc).replace(tzinfo=None) <= last_ok):
+            backfill_paths.add(path)
+            reused += 1
+        else:
+            to_refine.append(path)
+
+    orch = ctx.orchestrator(progress, job_id=job_id)
+    infos = orch.scan_videos(root, to_refine)
+
+    # 全部解析完后统一复查（判断正在写入）：不一致的剔除，不计任何统计。
+    current: dict[str, tuple[int, int]] = {}
+    skipped_unstable: list[str] = []
+    parse_failed: list[str] = []
+    usable: list[dict[str, Any]] = []
+    for info in infos:
+        path = info["path"]
+        if info.get("parse_error") or not info.get("duration"):
+            parse_failed.append(path)
+            continue
+        try:
+            st = os.stat(path)
+        except OSError:
+            parse_failed.append(path)
+            continue
+        now_fp = (st.st_mtime_ns, st.st_size)
+        if now_fp != listing.videos.get(path):
+            skipped_unstable.append(path)
+            continue
+        current[path] = now_fp
+        usable.append(info)
+
+    # 事务 2：所有写入用同一个 session，最后 commit 一次。
+    added_paths: set[str] = set()
+    changed_paths: set[str] = set()
+    reparsed = 0
+    failed = len(parse_failed)
     with ctx.SessionLocal() as session:
-        external_ids = set(session.execute(
-            select(Subtitle.video_id).where(
-                Subtitle.video_id.in_(select(Video.id).where(Video.library_id == library_id))
-            )
-        ).scalars().all())
-        for info in videos:
-            path = info.get("path") or str(Path(root) / info["name"])
-            existing = session.execute(select(Video).where(Video.library_id == library_id, Video.path == path)).scalar_one_or_none()
-            has_external = bool(existing and existing.id in external_ids)
+        for path in backfill_paths:
+            row = rows.get(path)
+            if not row:
+                continue
+            video = session.get(Video, row[0])
+            if video:
+                video.mtime_ns, video.file_size, video.refine_ver = listing.videos[path] + (REFINE_VERSION,)
+
+        for info in usable:
+            path = info["path"]
+            row = rows.get(path)
+            video = session.get(Video, row[0]) if row else None
+            has_external = False
+            if video:
+                has_external = bool(session.execute(
+                    select(Subtitle.id).where(Subtitle.video_id == video.id).limit(1)
+                ).scalar_one_or_none())
             has_embedded = bool(info.get("subtitle_languages"))
             status = (
                 "has_subtitle" if has_external
-                else "embedded_subtitle" if (skip_existing and has_embedded)
+                else "embedded_subtitle" if (ctx.config_store.get("output.skip_existing") and has_embedded)
                 else "scanned"
             )
             vals = {
@@ -232,18 +360,59 @@ def run_scan_library(ctx: TaskContext, library_id: int, job_id: int | None = Non
                 "embedded_langs": ",".join(info.get("subtitle_languages") or []) or None,
                 "status": status,
             }
-            if existing:
+            if video:
+                mtime_ns, size = current[path]
                 for k, v in vals.items():
-                    setattr(existing, k, v)
-                updated += 1
+                    setattr(video, k, v)
+                video.mtime_ns, video.file_size, video.refine_ver = mtime_ns, size, REFINE_VERSION
+                db_mtime, db_size, db_ver = row[1], row[2], row[3]
+                if mode == "full":
+                    reparsed += 1
+                elif db_mtime is None or db_size is None or db_ver is None:
+                    changed_paths.add(path)
+                elif (db_mtime, db_size) != (mtime_ns, size):
+                    changed_paths.add(path)
+                else:
+                    reparsed += 1
             else:
-                session.add(Video(library_id=library_id, path=path, **vals))
-                added += 1
+                mtime_ns, size = current[path]
+                session.add(Video(library_id=library_id, path=path, **vals,
+                                  mtime_ns=mtime_ns, file_size=size, refine_ver=REFINE_VERSION))
+                if mode == "incremental":
+                    added_paths.add(path)
+                else:
+                    reparsed += 1
+
+        summary = {
+            "mode": mode,
+            "duration_s": round(time.monotonic() - started, 2),
+            "added": len(added_paths),
+            "changed": len(changed_paths),
+            "reparsed": reparsed,
+            "reused": reused,
+            "failed": failed,
+            "skipped_unstable": len(skipped_unstable),
+            "missing": 0,
+            "moved": 0,
+            "subtitles_found": 0,
+            "subtitles_removed": 0,
+            "unreadable_dirs": listing.errors,
+            "auto_download_job_id": None,
+        }
+        _scan_log(session, job_id, "scan_summary",
+                  f"{'增量' if mode == 'incremental' else '全量'}扫描完成：耗时 {summary['duration_s']} 秒，"
+                  f"新增 {summary['added']}，变更 {summary['changed']}，复用 {summary['reused']}，"
+                  f"失败 {summary['failed']}，失联 {summary['missing']}，跳过 {summary['skipped_unstable']}",
+                  summary)
+        lib2 = session.get(MediaLibrary, library_id)
+        lib2.last_scan_at = utcnow_naive()
+        lib2.last_scan_json = json.dumps(summary, ensure_ascii=False)
         session.commit()
-    if job_id:
+
+    if job_id is not None:
         set_job_state(ctx, job_id, "SUCCESS", 100)
-    logger.info("scan library %s done: added=%d updated=%d", library_id, added, updated)
-    return {"added": added, "updated": updated, "total": len(videos)}
+    logger.info("scan library %s done: %s", library_id, summary)
+    return summary
 
 
 def run_download_batch(ctx: TaskContext, video_ids: list[int], languages: list[str] | None = None,
