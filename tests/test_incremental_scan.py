@@ -390,3 +390,95 @@ def test_move_reuses_row(scan_ctx, monkeypatch):
         assert s.execute(_select(_Video).where(_Video.path == old)).scalar_one_or_none() is None
 
 
+
+
+def _scan_ctx_with_fingerprint(scan_ctx, path, langs=None, status="scanned"):
+    """建一个指纹完整、文件已存在的历史行（走复用分支）。"""
+    st = _os.stat(path)
+    with scan_ctx.SessionLocal() as s:
+        v = _Video(library_id=scan_ctx.lib_id, path=path, status=status,
+                   mtime_ns=st.st_mtime_ns, file_size=st.st_size,
+                   refine_ver=_REFINE_VERSION,
+                   embedded_langs=",".join(langs or []) or None)
+        s.add(v); s.commit()
+        return v.id
+
+
+def test_r1_discovers_manual_subtitle(scan_ctx, monkeypatch):
+    p = _touch_video(scan_ctx, "movie.mkv")
+    _scan_ctx_with_fingerprint(scan_ctx, p)
+    (scan_ctx.root / "movie.zh.srt").touch()
+    _mock_scan(scan_ctx, monkeypatch)
+    result = _run_scan_library(scan_ctx, scan_ctx.lib_id)
+    assert result["subtitles_found"] == 1
+    with scan_ctx.SessionLocal() as s:
+        sub = s.execute(_select(_Subtitle)).scalar_one()
+        assert sub.language == "zh" and sub.is_manual is True
+
+
+def test_r1_no_duplicate_for_zh_cn(scan_ctx, monkeypatch):
+    p = _touch_video(scan_ctx, "movie.mkv")
+    vid = _scan_ctx_with_fingerprint(scan_ctx, p)
+    (scan_ctx.root / "movie.zh.srt").touch()
+    (scan_ctx.root / "movie.zh-CN.srt").touch()
+    with scan_ctx.SessionLocal() as s:
+        s.add(_Subtitle(video_id=vid, language="zh-CN", path=str(scan_ctx.root / "movie.zh-CN.srt")))
+        s.commit()
+    _mock_scan(scan_ctx, monkeypatch)
+    result = _run_scan_library(scan_ctx, scan_ctx.lib_id)
+    assert result["subtitles_found"] == 0
+
+
+def test_r2_removes_missing_subtitle_record(scan_ctx, monkeypatch):
+    p = _touch_video(scan_ctx, "movie.mkv")
+    _touch_video(scan_ctx, "keep.mkv")
+    vid = _scan_ctx_with_fingerprint(scan_ctx, p)
+    with scan_ctx.SessionLocal() as s:
+        s.add(_Subtitle(video_id=vid, language="zh", path=p + ".zh.srt"))  # 字幕文件不存在
+        s.commit()
+    _mock_scan(scan_ctx, monkeypatch)
+    result = _run_scan_library(scan_ctx, scan_ctx.lib_id)
+    assert result["subtitles_removed"] == 1
+    with scan_ctx.SessionLocal() as s:
+        assert s.execute(_select(_Subtitle)).scalar_one_or_none() is None
+
+
+def test_needs_attention_preserved_when_file_unchanged(scan_ctx, monkeypatch):
+    p = _touch_video(scan_ctx, "a.mkv")
+    _scan_ctx_with_fingerprint(scan_ctx, p, status="needs_attention")
+    _mock_scan(scan_ctx, monkeypatch)
+    _run_scan_library(scan_ctx, scan_ctx.lib_id)
+    with scan_ctx.SessionLocal() as s:
+        assert s.execute(_select(_Video)).scalar_one().status == "needs_attention"
+
+
+def test_needs_attention_reset_when_file_changed(scan_ctx, monkeypatch):
+    p = _touch_video(scan_ctx, "a.mkv")
+    _scan_ctx_with_fingerprint(scan_ctx, p, status="needs_attention")
+    _os.utime(p, ns=(3_000_000_000_000, 3_000_000_000_000))
+    _mock_scan(scan_ctx, monkeypatch)
+    result = _run_scan_library(scan_ctx, scan_ctx.lib_id)
+    assert result["changed"] == 1
+    with scan_ctx.SessionLocal() as s:
+        assert s.execute(_select(_Video)).scalar_one().status == "scanned"
+
+
+def test_scan_logs_do_not_use_job_log(scan_ctx, monkeypatch):
+    p = _touch_video(scan_ctx, "a.mkv")
+    _touch_video(scan_ctx, "keep.mkv")
+    _mock_scan(scan_ctx, monkeypatch)
+    import subangler.worker.tasks as tasks_mod
+    from subangler.core.models import DecisionLog
+    monkeypatch.setattr(tasks_mod, "_job_log", lambda *a, **k: (_ for _ in ()).throw(
+        AssertionError("should not call _job_log in scan")))
+    with scan_ctx.SessionLocal() as s:
+        s.add(_Job(type="scan_library", payload_json="{}", state="RUNNING"))
+        s.commit()
+        job_id = s.execute(_select(_Job)).scalar_one().id
+    result = _run_scan_library(scan_ctx, scan_ctx.lib_id, job_id=job_id)
+    assert result["added"] == 2
+    with scan_ctx.SessionLocal() as s:
+        steps = {r.step for r in s.execute(_select(DecisionLog)).scalars()}
+        assert "scan_summary" in steps
+
+

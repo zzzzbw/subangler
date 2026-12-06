@@ -23,7 +23,32 @@ from ..core.db import make_engine, utcnow_naive
 from ..core.models import Base, CandidateRow, DecisionLog, Job, MediaLibrary, Subtitle, Video, ensure_schema
 from ..core.orchestrator import DownloadOutcome, DownloadOrchestrator, OrchestratorConfig
 from ..core.quota import QuotaManager
-from ..core.subliminal_adapter import REFINE_VERSION, SubliminalKernel, walk_once
+from ..core.subliminal_adapter import (
+    REFINE_VERSION,
+    SubliminalKernel,
+    is_same_base_language,
+    match_sibling_subtitles,
+    walk_once,
+)
+
+# 系统固定单中文：外挂字幕对账与状态推导的目标语言。
+TARGET_LANGUAGES = ("zh",)
+
+
+def _is_target_language(code: str) -> bool:
+    return is_same_base_language(code, TARGET_LANGUAGES)
+
+
+def _derive_status(session, video_id: int, has_embedded: bool, skip_existing: bool) -> str:
+    """按方案 §5.1 推导重置后的状态：外挂字幕 > 内嵌轨 > 缺字幕。"""
+    has_external = bool(session.execute(
+        select(Subtitle.id).where(Subtitle.video_id == video_id).limit(1)
+    ).scalar_one_or_none())
+    if has_external:
+        return "has_subtitle"
+    if has_embedded and skip_existing:
+        return "embedded_subtitle"
+    return "scanned"
 from ..providers.custom.factory import build_custom_providers
 
 logger = logging.getLogger(__name__)
@@ -328,6 +353,9 @@ def run_scan_library(ctx: TaskContext, library_id: int, job_id: int | None = Non
     failed = len(parse_failed)
     moved = 0
     missing = 0
+    subtitles_found = 0
+    subtitles_removed = 0
+    skip_existing = bool(ctx.config_store.get("output.skip_existing"))
     with ctx.SessionLocal() as session:
         for path in backfill_paths:
             row = rows.get(path)
@@ -355,7 +383,7 @@ def run_scan_library(ctx: TaskContext, library_id: int, job_id: int | None = Non
             }
 
         # 移动识别：新增路径与 not_seen 的旧行 size + hash 相同 → 更新旧行路径，不当新增。
-        moved_from: dict[str, str] = {}  # 新路径 -> 旧路径
+        moved_from: dict[str, str] = {}
         for new_path, vals in new_video_vals.items():
             new_hash = vals.get("video_hash")
             if not new_hash:
@@ -364,14 +392,12 @@ def run_scan_library(ctx: TaskContext, library_id: int, job_id: int | None = Non
                 old_row = rows.get(old_path)
                 if not old_row:
                     continue
-                old_vid, old_size = old_row[0], old_row[2]
-                old = session.get(Video, old_vid)
+                old = session.get(Video, old_row[0])
                 if old is None or old.file_size != vals["file_size"] or old.video_hash != new_hash:
                     continue
-                old.path = new_path
-                for key in ("title", "year", "season", "episode", "video_hash", "fps", "embedded_langs",
-                            "mtime_ns", "file_size", "refine_ver"):
-                    setattr(old, key, vals[key])
+                for key in ("path", "title", "year", "season", "episode", "video_hash", "fps",
+                            "embedded_langs", "mtime_ns", "file_size", "refine_ver"):
+                    setattr(old, key, vals[key] if key != "path" else new_path)
                 _scan_log(session, job_id, "scan_moved", f"视频移动：{old_path} → {new_path}",
                           {"video": new_path, "from": old_path, "to": new_path})
                 moved += 1
@@ -379,30 +405,21 @@ def run_scan_library(ctx: TaskContext, library_id: int, job_id: int | None = Non
                 not_seen.discard(old_path)
                 break
 
-        # upsert 已有行 + 真正的新增行（移动过的不再新增）。
+        # upsert 元数据与指纹（status 在对账后统一按规则处理）。
+        reset_paths: set[str] = set()
         for info in usable:
             path = info["path"]
             row = rows.get(path)
+            mtime_ns, size = current[path]
             if row:
                 video = session.get(Video, row[0])
-                has_external = bool(session.execute(
-                    select(Subtitle.id).where(Subtitle.video_id == video.id).limit(1)
-                ).scalar_one_or_none())
-                has_embedded = bool(info.get("subtitle_languages"))
-                status = (
-                    "has_subtitle" if has_external
-                    else "embedded_subtitle" if (ctx.config_store.get("output.skip_existing") and has_embedded)
-                    else "scanned"
-                )
-                mtime_ns, size = current[path]
                 for key, value in {
                     "title": info.get("title"), "year": info.get("year"),
                     "season": info.get("season"), "episode": info.get("episode"),
                     "video_hash": (info.get("hashes") or {}).get("opensubtitles"),
                     "fps": str(info.get("frame_rate") or "") or None,
                     "embedded_langs": ",".join(info.get("subtitle_languages") or []) or None,
-                    "status": status, "mtime_ns": mtime_ns, "file_size": size,
-                    "refine_ver": REFINE_VERSION,
+                    "mtime_ns": mtime_ns, "file_size": size, "refine_ver": REFINE_VERSION,
                 }.items():
                     setattr(video, key, value)
                 db_mtime, db_size, db_ver = row[1], row[2], row[3]
@@ -416,16 +433,12 @@ def run_scan_library(ctx: TaskContext, library_id: int, job_id: int | None = Non
                     reparsed += 1
             elif path not in moved_from:
                 vals = new_video_vals[path]
-                has_embedded = bool(info.get("subtitle_languages"))
-                vals["status"] = (
-                    "embedded_subtitle" if (ctx.config_store.get("output.skip_existing") and has_embedded)
-                    else "scanned"
-                )
-                session.add(Video(library_id=library_id, path=path, **vals))
+                session.add(Video(library_id=library_id, path=path, status="scanned", **vals))
                 if mode == "incremental":
                     added_paths.add(path)
                 else:
                     reparsed += 1
+            reset_paths.add(path)
 
         # 失联：目录读错时本轮不标；只改 status，不删行、不动字幕/候选/日志。
         if not listing.errors:
@@ -436,6 +449,77 @@ def run_scan_library(ctx: TaskContext, library_id: int, job_id: int | None = Non
                     if video:
                         video.status = "missing"
                         missing += 1
+
+        # 外挂字幕对账（先于状态处理）：只处理本轮出现的视频（含移动过的）。
+        present_videos: dict[str, Video] = {}
+        for path in listing.videos:
+            row = rows.get(path)
+            if path in moved_from:
+                # 移动过的新路径取旧行对象
+                old = session.get(Video, rows[moved_from[path]][0]) if moved_from[path] in rows else None
+                if old:
+                    present_videos[path] = old
+            elif row:
+                present_videos[path] = session.get(Video, row[0])
+            elif path in new_video_vals:
+                present_videos[path] = session.execute(
+                    select(Video).where(Video.library_id == library_id, Video.path == path)
+                ).scalar_one_or_none()
+
+        present_files = {
+            os.path.normcase(os.path.normpath(os.path.join(d, n)))
+            for d, names in listing.files.items() for n in names
+        }
+        subtitle_changed: set[str] = set()
+        # R2 移除：字幕记录文件已不在清单里 → 删除记录。
+        for path, video in present_videos.items():
+            if video is None:
+                continue
+            for sub in list(session.execute(select(Subtitle).where(Subtitle.video_id == video.id)).scalars()):
+                if os.path.normcase(os.path.normpath(sub.path)) not in present_files:
+                    session.delete(sub)
+                    subtitles_removed += 1
+                    subtitle_changed.add(path)
+                    _scan_log(session, job_id, "scan_subtitle_removed", f"移除外挂字幕记录：{sub.path}",
+                              {"video": path, "path": sub.path})
+        # R1 发现：无目标语言记录的视频，找同目录外挂字幕，取第一个登记。
+        for path, video in present_videos.items():
+            if video is None:
+                continue
+            subs = session.execute(select(Subtitle).where(Subtitle.video_id == video.id)).scalars().all()
+            if any(_is_target_language(sub.language) for sub in subs):
+                continue
+            directory = os.path.dirname(path)
+            matches = match_sibling_subtitles(path, listing.files.get(directory, set()), TARGET_LANGUAGES)
+            if matches:
+                lang, filename = matches[0]
+                sub_path = os.path.join(directory, filename)
+                session.add(Subtitle(video_id=video.id, language="zh", path=sub_path,
+                                     provider=None, hash=None, score=None, is_manual=True))
+                subtitles_found += 1
+                subtitle_changed.add(path)
+                _scan_log(session, job_id, "scan_subtitle_found", f"发现外挂字幕：{sub_path}",
+                          {"video": path, "path": sub_path, "language": lang})
+
+        # 状态处理（方案 §5.1）：文件被重新解析才重置；文件未变时只处理两种例外。
+        for path, video in present_videos.items():
+            if video is None:
+                continue
+            row = rows.get(path) or (rows.get(moved_from[path]) if path in moved_from else None)
+            old_status = row[4] if row else None
+            if path in reset_paths:
+                # 本轮重新解析（新增 / 变更 / 全量 / 移动）→ 重置状态
+                has_embedded = bool(video.embedded_langs)
+                video.status = _derive_status(session, video.id, has_embedded, skip_existing)
+            elif old_status == "missing":
+                # 文件未变但脱离失联 → 推导
+                has_embedded = bool(video.embedded_langs)
+                video.status = _derive_status(session, video.id, has_embedded, skip_existing)
+            elif path in subtitle_changed:
+                # 文件未变但字幕记录变化 → 按现实修正
+                has_embedded = bool(video.embedded_langs)
+                video.status = _derive_status(session, video.id, has_embedded, skip_existing)
+            # 其他情况：不写 status，保留 needs_attention
 
         summary = {
             "mode": mode,
@@ -448,8 +532,8 @@ def run_scan_library(ctx: TaskContext, library_id: int, job_id: int | None = Non
             "skipped_unstable": len(skipped_unstable),
             "missing": missing,
             "moved": moved,
-            "subtitles_found": 0,
-            "subtitles_removed": 0,
+            "subtitles_found": subtitles_found,
+            "subtitles_removed": subtitles_removed,
             "unreadable_dirs": listing.errors,
             "auto_download_job_id": None,
         }
