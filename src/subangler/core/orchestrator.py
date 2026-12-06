@@ -123,36 +123,37 @@ class DownloadOrchestrator:
         if self.on_decision:
             self.on_decision(record)
 
-    def scan_library(self, root: str | Path, *, scan_depth: int | None = None,
-                     exclude_patterns: list[str] | None = None) -> list[dict[str, Any]]:
-        """扫描目录，返回视频信息字典（尚未入库）。
+    def scan_videos(self, root: str, paths: list[str]) -> list[dict[str, Any]]:
+        """只解析给定路径（增量扫描由任务层挑出需要解析的视频）。
 
-        refine 阶段（MediaInfo 解析 + 哈希）对每个视频都较耗时，大库可能持续
-        数十分钟。这里按视频粒度上报进度（5%→95%，入库后由上层置 100%），
-        让任务详情能实时显示进展，而不是全程 0% 看似卡死。
-
-        scan_depth / exclude_patterns 由每个媒体库独立配置，不传时走原生扫描。
+        返回字典列表；解析失败的条目带 "parse_error"，其余字段同 video_to_dict。
+        "解析完整"的判定（duration 非空）在任务层完成，这里只负责把 duration 带回来。
+        refine 阶段（MediaInfo 解析 + 哈希）较耗时，按视频粒度上报进度 5%→95%。
         """
-        videos = self.kernel.scan(root, scan_depth=scan_depth, exclude_patterns=exclude_patterns)
-        total = len(videos)
-        result = []
-        for index, video in enumerate(videos, start=1):
-            # 在 refine（MediaInfo 解析 + 哈希，最耗时）之前落一条日志，
-            # 任务详情的“决策日志”即可实时列出当前正在解析的媒体文件。
-            path = video_path(video)
+        total = len(paths)
+        if total == 0 and self.on_progress:
+            self.on_progress(95, "无需解析")
+        result: list[dict[str, Any]] = []
+        for index, path in enumerate(paths, start=1):
+            # 在 refine 之前落日志，任务详情能实时看到当前解析的文件。
             self._log("scan_file", video=path, reason=path,
                       candidates={"path": path, "index": index, "total": total})
-            self.kernel.refine(video)
-            info = video_to_dict(video)
-            # 忽略 und（undefined）轨：很多文件有未标语言的内嵌轨，不代表"已有中/英字幕"
-            langs = [str(l) for l in (video.subtitle_languages or set()) if str(l) != "und"]
-            info["subtitle_languages"] = langs
-            result.append(info)
+            try:
+                video = self.kernel.scan_video(path)
+                self.kernel.refine(video)
+                info = video_to_dict(video)
+                # 忽略 und（undefined）轨：不代表"已有中文字幕"
+                langs = [str(l) for l in (video.subtitle_languages or set()) if str(l) != "und"]
+                info["subtitle_languages"] = langs
+                info["duration"] = getattr(video, "duration", None)
+                result.append(info)
+            except ValueError as exc:
+                logger.warning("解析视频失败 %s: %s", path, exc)
+                result.append({"path": path, "parse_error": str(exc)})
             if self.on_progress:
-                pct = 5 + int(index * 90 / total) if total else 95
-                self.on_progress(min(pct, 95), f"解析元数据 {index}/{total}")
+                self.on_progress(min(5 + int(index * 90 / total), 95), f"解析元数据 {index}/{total}")
         self._log("scan", root=str(root), found=len(result),
-                  reason=f"扫描完成，共发现 {len(result)} 个视频")
+                  reason=f"扫描完成，共解析 {len(result)} 个视频")
         return result
 
     def download_video(self, path: str, existing_languages: set[str] | None = None) -> list[DownloadOutcome]:

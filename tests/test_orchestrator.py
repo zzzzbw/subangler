@@ -94,17 +94,17 @@ def test_to_language():
     assert to_language("zho").alpha3 == "zho"
 
 
-def test_scan_library_reports_progress(quota):
-    """scan_library 应对每个视频上报进度（5%→95%），不再全程 0%。"""
+def test_scan_videos_reports_progress(quota):
+    """scan_videos 应对每个视频上报进度（5%→95%），不再全程 0%。"""
     videos = [make_video(f"/media/show{i}.mkv") for i in range(4)]
     kernel = MagicMock()
-    kernel.scan.return_value = videos
+    kernel.scan_video.side_effect = videos
     kernel.refine.side_effect = lambda v: v
     progress_calls: list[tuple[int, str]] = []
     cfg = OrchestratorConfig()
     orch = DownloadOrchestrator(cfg, kernel, quota,
                                 on_progress=lambda pct, step: progress_calls.append((pct, step)))
-    result = orch.scan_library("/media")
+    result = orch.scan_videos("/media", [f"/media/show{i}.mkv" for i in range(4)])
 
     assert len(result) == 4
     assert len(progress_calls) == 4
@@ -116,24 +116,43 @@ def test_scan_library_reports_progress(quota):
     assert kernel.refine.call_count == 4
 
 
-def test_scan_library_logs_each_file(quota):
+def test_scan_videos_logs_each_file(quota):
     """扫描时每个媒体文件写一条决策日志，供任务详情实时展示。"""
     videos = [make_video(f"/media/show{i}.mkv") for i in range(3)]
     kernel = MagicMock()
-    kernel.scan.return_value = videos
+    kernel.scan_video.side_effect = videos
     kernel.refine.side_effect = lambda v: v
     records = []
     orch = DownloadOrchestrator(
         OrchestratorConfig(), kernel, quota, on_decision=records.append, job_id=42,
     )
 
-    orch.scan_library("/media")
+    orch.scan_videos("/media", [f"/media/show{i}.mkv" for i in range(3)])
 
     scan_files = [r for r in records if r["step"] == "scan_file"]
     assert [r["candidates"]["index"] for r in scan_files] == [1, 2, 3]
     assert scan_files[-1]["candidates"]["path"] == "/media/show2.mkv"
     assert all(r["job_id"] == 42 for r in records)
     assert records[-1]["step"] == "scan"
+
+
+def test_scan_videos_parse_error_and_empty(quota):
+    """scan_video 抛 ValueError 时返回 parse_error 条目；空列表只上报一次 95%。"""
+    good = make_video("/media/ok.mkv")
+    kernel = MagicMock()
+    kernel.scan_video.side_effect = [ValueError("bad name"), good]
+    kernel.refine.side_effect = lambda v: v
+    orch = DownloadOrchestrator(OrchestratorConfig(), kernel, quota)
+    result = orch.scan_videos("/media", ["/media/bad.mkv", "/media/ok.mkv"])
+    assert result[0]["path"] == "/media/bad.mkv" and "parse_error" in result[0]
+    assert "parse_error" not in result[1]
+
+    progress = []
+    kernel2 = MagicMock()
+    orch2 = DownloadOrchestrator(OrchestratorConfig(), kernel2, quota,
+                                 on_progress=lambda pct, step: progress.append((pct, step)))
+    assert orch2.scan_videos("/media", []) == []
+    assert progress == [(95, "无需解析")]
 
 
 def test_skip_existing_language(quota, tmp_path):
