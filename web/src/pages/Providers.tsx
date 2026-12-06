@@ -3,7 +3,7 @@ type RateUnit = 'seconds' | 'minutes' | 'hours' | 'days'
 type RateDraft = { count: string; window: string; unit: RateUnit }
 import { api } from '../api'
 import type { ProviderItem } from '../types'
-import { Badge, Card, Dot, Empty, ErrorBox, PageHead, Spinner, langLabel, type ToastPush } from '../components/ui'
+import { Badge, Card, Dot, Empty, ErrorBox, PageHead, Spinner, langLabel, parseApiTime, type ToastPush } from '../components/ui'
 import { useRevealSecret } from '../hooks/useRevealSecret'
 
 type CredField = ProviderItem['credential_fields'][number]
@@ -386,9 +386,7 @@ function draftFromRateLimit(rl: { count: number; window_seconds: number }): Rate
   return { count: String(rl.count ?? 0), window: String(windowInUnit(rl.window_seconds || 60, unit)), unit }
 }
 function parseUtc(iso: string): number {
-  // 后端的值是 naive UTC。新接口已带 Z；兼容旧接口返回的不带标记的值。
-  const marked = /(?:Z|[+-]\d{2}:\d{2})$/.test(iso) ? iso : `${iso}Z`
-  return new Date(marked).getTime()
+  return parseApiTime(iso)
 }
 function countdown(iso: string): number {
   const remain = Math.ceil((parseUtc(iso) - Date.now()) / 1000)

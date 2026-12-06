@@ -57,8 +57,8 @@ def list_jobs(ctx: TaskContext = Depends(get_ctx), limit: int = Query(default=30
         {
             "id": j.id, "type": j.type, "state": j.state, "progress": j.progress,
             "error_code": j.error_code, "error_message": j.error_message,
-            "created_at": j.created_at.isoformat() if j.created_at else None,
-            "finished_at": j.finished_at.isoformat() if j.finished_at else None,
+            "created_at": j.created_at.isoformat() + "Z" if j.created_at else None,
+            "finished_at": j.finished_at.isoformat() + "Z" if j.finished_at else None,
         }
         for j in rows
     ]}
@@ -73,8 +73,8 @@ def get_job(job_id: int, ctx: TaskContext = Depends(get_ctx)) -> dict:
         return {
             "id": job.id, "type": job.type, "state": job.state, "progress": job.progress,
             "error_code": job.error_code, "error_message": job.error_message,
-            "created_at": job.created_at.isoformat() if job.created_at else None,
-            "finished_at": job.finished_at.isoformat() if job.finished_at else None,
+            "created_at": job.created_at.isoformat() + "Z" if job.created_at else None,
+            "finished_at": job.finished_at.isoformat() + "Z" if job.finished_at else None,
         }
 
 
@@ -85,7 +85,7 @@ def _decision_dict(r: DecisionLog) -> dict:
         "score": r.score, "reason": r.reason,
         "candidates": json.loads(r.candidate_json) if r.candidate_json else None,
         "latency_ms": r.latency_ms,
-        "created_at": r.created_at.isoformat() if r.created_at else None,
+        "created_at": r.created_at.isoformat() + "Z" if r.created_at else None,
     }
 
 

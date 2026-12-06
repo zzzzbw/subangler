@@ -484,7 +484,7 @@ class ConfigStore:
                 "new_value": new,
                 "summary": _audit_summary(r.key, old, new),
                 "operator": r.operator,
-                "changed_at": r.changed_at.isoformat() if r.changed_at else None,
+                "changed_at": r.changed_at.isoformat() + "Z" if r.changed_at else None,
             })
         return result
 

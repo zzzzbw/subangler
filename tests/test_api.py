@@ -498,3 +498,27 @@ def test_update_library_root_path_rebases_video_and_subtitle(client, tmp_path):
         assert v.path == new_root + "\\a.mkv"
         assert sub.path == new_root + "\\a.zh.srt"
     ctx.close()
+
+
+def test_job_times_carry_utc_marker(client):
+    """任务/决策日志的时间必须带 Z，否则前端按本地时间解析会差 8 小时。"""
+    assert client.post("/api/auth/login", json={"username": "admin", "password": "test-password-123"}).status_code == 200
+    from subangler.core.models import DecisionLog, Job
+    from subangler.main import app
+
+    ctx = app.state.ctx
+    with ctx.SessionLocal() as session:
+        job = Job(type="scan_library", payload_json='{"library_id": 1}')
+        session.add(job)
+        session.flush()
+        session.add(DecisionLog(job_id=job.id, step="scan_summary", reason="done"))
+        session.commit()
+        job_id = job.id
+
+    item = next(x for x in client.get("/api/jobs").json()["items"] if x["id"] == job_id)
+    assert item["created_at"].endswith("Z")
+    assert item["finished_at"] is None
+    detail = client.get(f"/api/jobs/{job_id}").json()
+    assert detail["created_at"].endswith("Z")
+    logs = client.get(f"/api/jobs/{job_id}/decisions").json()["items"]
+    assert logs and all(x["created_at"].endswith("Z") for x in logs)

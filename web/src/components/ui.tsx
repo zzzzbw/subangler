@@ -209,13 +209,20 @@ export function stateTone(state: string): string {
   return 'default'
 }
 
+/** API 时间为 UTC：新接口带 Z；旧接口无标记时补 Z，避免浏览器按本地时间解析导致差 8 小时。 */
+export function parseApiTime(iso: string): number {
+  const marked = /(?:Z|[+-]\d{2}:\d{2})$/.test(iso) ? iso : `${iso}Z`
+  return new Date(marked).getTime()
+}
+
 export function timeAgo(iso: string | null): string {
   if (!iso) return '—'
-  const diff = Date.now() - new Date(iso).getTime()
+  const ms = parseApiTime(iso)
+  const diff = Date.now() - ms
   if (diff < 60_000) return '刚刚'
   if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`
   if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`
-  return new Date(iso).toLocaleDateString('zh-CN')
+  return new Date(ms).toLocaleDateString('zh-CN')
 }
 
 export function usePolling(fn: () => void, ms: number, enabled = true) {

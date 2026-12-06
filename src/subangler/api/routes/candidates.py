@@ -36,7 +36,7 @@ def _candidate_view(row: CandidateRow) -> dict[str, Any]:
         "subtype": row.subtype,
         "lang_desc": row.lang_desc,
         "status": row.status,
-        "created_at": row.created_at.isoformat() if row.created_at else None,
+        "created_at": row.created_at.isoformat() + "Z" if row.created_at else None,
     }
 
 

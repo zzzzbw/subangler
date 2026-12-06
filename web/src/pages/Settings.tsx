@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { api } from '../api'
 import type { ConfigItem, ConfigAuditItem, HealthReport, ProviderItem } from '../types'
-import { Badge, Card, CheckList, Empty, ErrorBox, PageHead, Spinner, type ToastPush } from '../components/ui'
+import { Badge, Card, CheckList, Empty, ErrorBox, PageHead, Spinner, parseApiTime, type ToastPush } from '../components/ui'
 import { useRevealSecret } from '../hooks/useRevealSecret'
 
 type Group = { key: string; label: string; icon: string; match: (k: string) => boolean }
@@ -186,7 +186,7 @@ export default function Settings({ push }: { push: ToastPush }) {
                         : <>{formatAuditValue(a.old_value)} → {formatAuditValue(a.new_value)}</>)}
                     </span>
                     <span className="audit-op">{a.operator}</span>
-                    <span className="audit-time">{new Date(a.changed_at).toLocaleString('zh-CN')}</span>
+                    <span className="audit-time">{new Date(parseApiTime(a.changed_at)).toLocaleString('zh-CN')}</span>
                   </div>
                 ))}
               </div>
