@@ -188,6 +188,17 @@ input, textarea, select { outline: none; }
 .field-hint { color: var(--muted); font-size: 12px; line-height: 1.5; }
 textarea.config-input { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 12px; resize: vertical; line-height: 1.5; }
 .select { width: auto; min-width: 140px; cursor: pointer; }
+.field .select { width: 100%; }
+.cron-group { border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-2, transparent); padding: 12px 14px; }
+.cron-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.cron-head .select { width: auto; }
+.cron-head > span:first-child { font-size: 12px; font-weight: 500; color: var(--text-2); }
+.cron-inline { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-2); }
+.cron-inline .cron-time { width: 64px; text-align: center; }
+.cron-inline .cron-cron { width: 180px; font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 12px; }
+.cron-inline .cron-weekday { min-width: 84px; }
+.cron-inline em { font-style: normal; color: var(--muted); font-size: 11px; }
+.cron-group .field-hint { margin-top: 8px; }
 .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
 .form-grid.compact { max-width: 520px; }
 .form-grid .full { grid-column: 1 / -1; }

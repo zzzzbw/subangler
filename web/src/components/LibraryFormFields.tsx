@@ -100,68 +100,69 @@ export function LibraryFormFields({ form, onChange }: {
         <input value={form.name} onChange={(e) => onChange('name', e.target.value)} placeholder="选填，如 欧美剧" />
       </label>
       <label className="field">
-        <span>扫盘周期</span>
-        <select value={form.cron_kind} onChange={(e) => updateCron({ kind: e.target.value as CronKind })}>
-          <option value="daily">每天</option>
-          <option value="weekly">每周</option>
-          <option value="hourly">每小时</option>
-          <option value="every_n_minutes">每 N 分钟</option>
-          <option value="custom">自定义 cron</option>
-        </select>
-      </label>
-      {form.cron_kind === 'custom' ? (
-        <label className="field full">
-          <span>cron 表达式 <em>分 时 日 月 周</em></span>
-          <input value={form.scan_cron} onChange={(e) => onChange('scan_cron', e.target.value)}
-            placeholder="0 3 * * *" />
-        </label>
-      ) : (
-        <>
-          {(form.cron_kind === 'daily' || form.cron_kind === 'weekly') && (
-            <>
-              <label className="field">
-                <span>时</span>
-                <input type="number" min={0} max={23} value={form.cron_hour}
-                  onChange={(e) => updateCron({ hour: Number(e.target.value) })} />
-              </label>
-              <label className="field">
-                <span>分</span>
-                <input type="number" min={0} max={59} value={form.cron_minute}
-                  onChange={(e) => updateCron({ minute: Number(e.target.value) })} />
-              </label>
-            </>
-          )}
-          {form.cron_kind === 'weekly' && (
-            <label className="field">
-              <span>星期</span>
-              <select value={form.cron_weekday}
-                onChange={(e) => updateCron({ weekday: Number(e.target.value) })}>
-                {WEEKDAY_LABELS.map((label, i) => <option key={label} value={i}>{label}</option>)}
-              </select>
-            </label>
-          )}
-          {form.cron_kind === 'hourly' && (
-            <label className="field">
-              <span>分</span>
-              <input type="number" min={0} max={59} value={form.cron_minute}
-                onChange={(e) => updateCron({ minute: Number(e.target.value) })} />
-            </label>
-          )}
-          {form.cron_kind === 'every_n_minutes' && (
-            <label className="field">
-              <span>间隔（分钟）</span>
-              <input type="number" min={5} value={form.cron_interval}
-                onChange={(e) => updateCron({ interval: Number(e.target.value) })} />
-            </label>
-          )}
-        </>
-      )}
-      <div className="field-hint full">调度每分钟检查一次；间隔小于 5 分钟没有意义。</div>
-      <label className="field">
         <span>扫描深度 <em>1 = 仅根目录</em></span>
         <input type="number" min={1} max={20} value={form.scan_depth}
           onChange={(e) => onChange('scan_depth', Number(e.target.value))} />
       </label>
+      <div className="field full cron-group">
+        <div className="cron-head">
+          <span>扫盘周期</span>
+          <select className="select" value={form.cron_kind} onChange={(e) => updateCron({ kind: e.target.value as CronKind })}>
+            <option value="daily">每天</option>
+            <option value="weekly">每周</option>
+            <option value="hourly">每小时</option>
+            <option value="every_n_minutes">每 N 分钟</option>
+            <option value="custom">自定义 cron</option>
+          </select>
+          {(form.cron_kind === 'daily' || form.cron_kind === 'weekly') && (
+            <span className="cron-inline">
+              {form.cron_kind === 'weekly' && (
+                <select className="select cron-weekday" value={form.cron_weekday}
+                  onChange={(e) => updateCron({ weekday: Number(e.target.value) })} aria-label="星期">
+                  {WEEKDAY_LABELS.map((label, i) => <option key={label} value={i}>{label}</option>)}
+                </select>
+              )}
+              <input className="cron-time" type="number" min={0} max={23} value={form.cron_hour}
+                onChange={(e) => updateCron({ hour: Number(e.target.value) })} aria-label="时" />
+              <span>时</span>
+              <input className="cron-time" type="number" min={0} max={59} value={form.cron_minute}
+                onChange={(e) => updateCron({ minute: Number(e.target.value) })} aria-label="分" />
+              <span>分</span>
+            </span>
+          )}
+          {form.cron_kind === 'hourly' && (
+            <span className="cron-inline">
+              <span>第</span>
+              <input className="cron-time" type="number" min={0} max={59} value={form.cron_minute}
+                onChange={(e) => updateCron({ minute: Number(e.target.value) })} aria-label="分" />
+              <span>分</span>
+            </span>
+          )}
+          {form.cron_kind === 'every_n_minutes' && (
+            <span className="cron-inline">
+              <span>间隔</span>
+              <input className="cron-time" type="number" min={5} value={form.cron_interval}
+                onChange={(e) => updateCron({ interval: Number(e.target.value) })} aria-label="间隔（分钟）" />
+              <span>分钟</span>
+            </span>
+          )}
+          {form.cron_kind === 'custom' && (
+            <span className="cron-inline">
+              <input className="cron-cron" value={form.scan_cron}
+                onChange={(e) => onChange('scan_cron', e.target.value)}
+                placeholder="0 3 * * *" aria-label="cron 表达式" />
+              <em>（分 时 日 月 周）</em>
+            </span>
+          )}
+        </div>
+        <div className="field-hint">
+          {form.cron_kind === 'every_n_minutes'
+            ? '调度每分钟检查一次；间隔小于 5 分钟没有意义。'
+            : form.cron_kind === 'custom'
+              ? '标准 5 段 cron（分 时 日 月 周），调度每分钟检查一次。'
+              : '到点后调度器每分钟检查一次，实际触发最多延迟 1 分钟。'}
+        </div>
+      </div>
       <label className="field full">
         <span>排除规则 <em>glob 风格，每行一条或逗号分隔，如 *sample*、*/@eaDir/*</em></span>
         <textarea rows={3} value={form.exclude_text}
