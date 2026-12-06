@@ -231,6 +231,7 @@ DEFAULTS: dict[str, ConfigEntry] = {
     "providers.zimuku_base_url": ConfigEntry("providers.zimuku_base_url", "str", False, "https://zimuku.org", "Zimuku 站点地址（域名漂移时可改）"),
     "providers.flaresolverr_url": ConfigEntry("providers.flaresolverr_url", "str", False, "", "FlareSolverr 地址（可选，应对 JS 挑战）"),
     "output.skip_existing": ConfigEntry("output.skip_existing", "bool", False, True, "已有字幕则跳过"),
+    "library.auto_download_after_scan": ConfigEntry("library.auto_download_after_scan", "bool", False, True, "扫描成功后自动为新增且缺字幕的视频创建下载任务"),
     "security.session_hours": ConfigEntry("security.session_hours", "int", False, 168, "会话有效期（小时）"),
     "security.admin_username": ConfigEntry("security.admin_username", "str", False, "admin", "管理员用户名（首次引导）"),
     "security.admin_password": ConfigEntry("security.admin_password", "str", True, "", "管理员密码（首次引导，加密存储）"),

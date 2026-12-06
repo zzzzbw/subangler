@@ -35,6 +35,8 @@ class MediaLibrary(Base):
     exclude_patterns = Column(Text, nullable=False, default="[]", server_default="[]")
     enabled = Column(Boolean, nullable=False, default=True)
     created_at = Column(DateTime, nullable=False, server_default=func.now())
+    last_scan_at = Column(DateTime, nullable=True)
+    last_scan_json = Column(Text, nullable=True)
 
 
 class Video(Base):
@@ -53,6 +55,10 @@ class Video(Base):
     embedded_langs = Column(Text, nullable=True)
     status = Column(String(32), nullable=False, default="scanned", index=True)
     updated_at = Column(DateTime, nullable=False, server_default=func.now(), onupdate=func.now())
+    # 文件指纹（增量扫描）：三项全等才算「文件未变」。历史行为 NULL，首次升级补写。
+    mtime_ns = Column(Integer, nullable=True)
+    file_size = Column(Integer, nullable=True)
+    refine_ver = Column(Integer, nullable=True)
 
 
 class Subtitle(Base):
@@ -180,6 +186,28 @@ def ensure_schema(engine) -> None:
         if "wait_until" not in health_columns:
             with engine.begin() as conn:
                 conn.execute(text("ALTER TABLE provider_health ADD COLUMN wait_until DATETIME"))
+
+    # 增量扫描：video 补三列指纹，media_library 补两列上次扫描信息（幂等）。
+    if "video" in tables:
+        video_columns = {c["name"] for c in inspector.get_columns("video")}
+        for name, ddl in (
+            ("mtime_ns", "mtime_ns INTEGER"),
+            ("file_size", "file_size INTEGER"),
+            ("refine_ver", "refine_ver INTEGER"),
+        ):
+            if name not in video_columns:
+                with engine.begin() as conn:
+                    conn.execute(text(f"ALTER TABLE video ADD COLUMN {ddl}"))
+
+    if "media_library" in tables:
+        lib_columns = {c["name"] for c in inspector.get_columns("media_library")}
+        for name, ddl in (
+            ("last_scan_at", "last_scan_at DATETIME"),
+            ("last_scan_json", "last_scan_json TEXT"),
+        ):
+            if name not in lib_columns:
+                with engine.begin() as conn:
+                    conn.execute(text(f"ALTER TABLE media_library ADD COLUMN {ddl}"))
 
     # 历史数据：旧版把「内嵌字幕轨」也标成 has_subtitle，与外挂字幕语义混用。
     # 将「仅内嵌、无外挂字幕文件记录」的视频改为 embedded_subtitle；幂等，可每次启动执行。

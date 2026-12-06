@@ -49,6 +49,7 @@ def test_default_values(store):
     assert store.get("providers.selection_mode") == "score"
     assert store.get("providers.rate_limit") == {"assrt": 20}
     assert store.get("output.skip_existing") is True
+    assert store.get("library.auto_download_after_scan") is True
 
 
 def test_rate_limit_old_empty_dict_migrates_to_default(tmp_path):

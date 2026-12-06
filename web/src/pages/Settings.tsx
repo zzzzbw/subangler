@@ -10,6 +10,7 @@ const GROUPS: Group[] = [
   { key: 'providers', label: '字幕源', icon: '☷', match: (k) => k.startsWith('providers.') },
   { key: 'credentials', label: '凭证', icon: '🔑', match: (k) => k.startsWith('credentials.') },
   { key: 'output', label: '落盘', icon: '▣', match: (k) => k.startsWith('output.') },
+  { key: 'library', label: '媒体库', icon: '▤', match: (k) => k.startsWith('library.') },
   { key: 'security', label: '安全', icon: '🛡', match: (k) => k.startsWith('security.') },
 ]
 
@@ -271,6 +272,7 @@ const AUDIT_KEY_LABELS: Record<string, string> = {
   'providers.quota_wait_max_retries': '同视频同源等待次数上限',
   'providers.language_order': '旧版中文字幕源顺序（已废弃）',
   'general.log_level': '日志级别',
+  'library.auto_download_after_scan': '扫描后自动下载',
   'security.admin_username': '管理员用户名',
   'security.admin_password': '管理员密码',
   'security.session_hours': '会话时长',
