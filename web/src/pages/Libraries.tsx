@@ -72,14 +72,33 @@ export default function Libraries({ push }: { push: ToastPush }) {
     } catch (e) { push((e as Error).message, 'error') }
   }
 
-  async function scan(id: number) {
+  async function scan(id: number, mode: 'incremental' | 'full') {
     setScanning(id)
+    const label = mode === 'full' ? '全量' : '增量'
     try {
-      const r = await api.post<{ job_id: number }>(`/api/libraries/${id}/scan`)
-      push(`扫描任务 #${r.job_id} 已创建`)
+      const r = await api.post<{
+        job_id: number
+        deduplicated: boolean
+        existing_mode: string
+      }>(`/api/libraries/${id}/scan?mode=${mode}`)
+      if (r.deduplicated) {
+        const existing = r.existing_mode === 'full' ? '全量' : '增量'
+        push(`该媒体库已有进行中的${existing}扫描任务 #${r.job_id}，本次${label}扫描未创建`,
+          mode === 'full' && r.existing_mode !== 'full' ? 'error' : 'ok')
+      } else {
+        push(`${label}扫描任务 #${r.job_id} 已创建`)
+      }
+      load()
       navigate(`/jobs?job=${r.job_id}`)
     } catch (e) { push((e as Error).message, 'error') }
     finally { setScanning(null) }
+  }
+
+  function fullScan(id: number) {
+    if (!confirm('全量扫描会重新解析该库的全部视频，约 1 秒/部，期间任务队列被占用。'
+      + '所有「字幕异常」标记会被清除为「已扫描」，且不会触发自动下载。'
+      + '若存储未挂载，本轮会把全部视频标为文件失联。确定继续吗？')) return
+    void scan(id, 'full')
   }
 
   async function remove(id: number) {
@@ -124,8 +143,11 @@ export default function Libraries({ push }: { push: ToastPush }) {
                     <button className="btn btn-sm btn-ghost" onClick={() => toggleEnabled(lib)}>
                       {lib.enabled ? '禁用' : '启用'}
                     </button>
-                    <button className="btn btn-sm" onClick={() => scan(lib.id)} disabled={scanning === lib.id}>
+                    <button className="btn btn-sm" onClick={() => scan(lib.id, 'incremental')} disabled={scanning === lib.id}>
                       {scanning === lib.id ? '扫描中…' : '⟳ 立即扫描'}
+                    </button>
+                    <button className="btn btn-sm btn-ghost" onClick={() => fullScan(lib.id)} disabled={scanning === lib.id}>
+                      全量扫描
                     </button>
                     <button className="btn btn-sm btn-danger-ghost" onClick={() => remove(lib.id)}>删除</button>
                   </div>
@@ -136,6 +158,23 @@ export default function Libraries({ push }: { push: ToastPush }) {
                   <span><strong>排除：</strong>{(lib.exclude_patterns || []).length ? lib.exclude_patterns.join(', ') : '无'}</span>
                   <span><strong>ID：</strong>{lib.id}</span>
                 </div>
+                {lib.last_scan && lib.last_scan_at && (
+                  <div className="lib-meta">
+                    <span><strong>上次扫描：</strong>{lib.last_scan.mode === 'full' ? '全量' : '增量'}</span>
+                    <span>{new Date(lib.last_scan_at).toLocaleString()}</span>
+                    <span>耗时 {lib.last_scan.duration_s}s</span>
+                    <span>新增 {lib.last_scan.added}</span>
+                    <span>变更 {lib.last_scan.changed}</span>
+                    <span>版本重解 {lib.last_scan.reparsed}</span>
+                    <span>复用 {lib.last_scan.reused}</span>
+                    <span>失败 {lib.last_scan.failed}</span>
+                    <span>失联 {lib.last_scan.missing}</span>
+                    <span>跳过 {lib.last_scan.skipped_unstable}</span>
+                    <span>移动 {lib.last_scan.moved}</span>
+                    <span>发现字幕 {lib.last_scan.subtitles_found}</span>
+                    <span>移除字幕 {lib.last_scan.subtitles_removed}</span>
+                  </div>
+                )}
                 {isEditing && (
                   <div className="lib-edit">
                     <div className="credential-hint">配置仅对当前媒体库生效，保存后下次扫描按新规则执行。</div>

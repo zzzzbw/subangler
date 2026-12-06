@@ -24,6 +24,23 @@ export interface ConfigAuditItem {
   changed_at: string
 }
 
+export interface ScanSummary {
+  mode: string
+  duration_s: number
+  added: number
+  changed: number
+  reparsed: number
+  reused: number
+  failed: number
+  skipped_unstable: number
+  missing: number
+  moved: number
+  subtitles_found: number
+  subtitles_removed: number
+  unreadable_dirs: string[]
+  auto_download_job_id: number | null
+}
+
 export interface Library {
   id: number
   root_path: string
@@ -32,6 +49,8 @@ export interface Library {
   scan_depth: number
   exclude_patterns: string[]
   enabled: boolean
+  last_scan_at?: string | null
+  last_scan?: ScanSummary | null
 }
 
 export interface SubtitleInfo {
