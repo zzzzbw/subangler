@@ -276,6 +276,35 @@ def test_library_scan_uses_per_library_config(client, monkeypatch, tmp_path):
     assert captured["exclude_patterns"] == ["*sample*", "*.nfo"]
 
 
+@pytest.mark.parametrize("cron,status", [
+    ("*/10 * * * *", 201),
+    ("0 3 * * MON", 201),
+    ("30 21 * * TUE", 201),
+    ("15 * * * *", 201),
+    ("0 3 * * *", 201),
+    ("*/2 * * * *", 400),
+    ("0 3 * * BAD", 400),
+    ("x y z", 400),
+])
+def test_create_library_validates_scan_cron(client, cron, status):
+    """S12：创建媒体库时校验 scan_cron，四类周期合法，非法表达式 400。"""
+    client.post("/api/auth/login", json={"username": "admin", "password": "test-password-123"})
+    resp = client.post("/api/libraries", json={
+        "root_path": f"D:/cron-validate-{status}-{cron.replace(' ', '-').replace('*', 'x')}",
+        "scan_cron": cron,
+    })
+    assert resp.status_code == status
+
+
+def test_update_library_validates_scan_cron(client):
+    """S12：更新媒体库时也校验 scan_cron。"""
+    client.post("/api/auth/login", json={"username": "admin", "password": "test-password-123"})
+    lib_id = client.post("/api/libraries", json={"root_path": "D:/cron-update-lib"}).json()["id"]
+    assert client.patch(f"/api/libraries/{lib_id}", json={"scan_cron": "0 3 * * MON"}).status_code == 200
+    bad = client.patch(f"/api/libraries/{lib_id}", json={"scan_cron": "*/2 * * * *"})
+    assert bad.status_code == 400 and "scan_cron" in bad.json()["detail"]
+
+
 def test_scan_enqueue_dedup_and_mode(client):
     """S08：扫描入队去重、mode 参数、existing_mode 与 last_scan 字段。"""
     from subangler.config import get_config_store

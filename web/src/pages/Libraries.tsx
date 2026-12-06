@@ -3,10 +3,12 @@ import { useNavigate } from 'react-router-dom'
 import { api } from '../api'
 import type { Library } from '../types'
 import { Badge, Card, Empty, ErrorBox, PageHead, Spinner, type ToastPush } from '../components/ui'
-import { LibraryFormFields, type LibraryFormState } from '../components/LibraryFormFields'
+import { LibraryFormFields, parseCronParts, type LibraryFormState } from '../components/LibraryFormFields'
 
 const emptyForm = (): LibraryFormState => ({
-  root_path: '', name: '', scan_cron: '0 3 * * *', scan_depth: 3, exclude_text: '',
+  root_path: '', name: '', scan_cron: '0 3 * * *',
+  cron_kind: 'daily', cron_hour: 3, cron_minute: 0, cron_interval: 5, cron_weekday: 0,
+  scan_depth: 3, exclude_text: '',
 })
 
 function parsePatterns(text: string): string[] {
@@ -45,8 +47,11 @@ export default function Libraries({ push }: { push: ToastPush }) {
   function openEdit(lib: Library) {
     if (editing === lib.id) { setEditing(null); return }
     setEditing(lib.id)
+    const cron = parseCronParts(lib.scan_cron)
     setEditForm({
       root_path: lib.root_path, name: lib.name, scan_cron: lib.scan_cron,
+      cron_kind: cron.kind, cron_hour: cron.hour, cron_minute: cron.minute,
+      cron_interval: cron.interval, cron_weekday: cron.weekday,
       scan_depth: lib.scan_depth, exclude_text: (lib.exclude_patterns || []).join('\n'),
     })
   }

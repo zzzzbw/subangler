@@ -14,6 +14,7 @@ from sqlalchemy import delete, select
 
 from ...auth import require_user
 from ...core.models import CandidateRow, DecisionLog, MediaLibrary, Subtitle, Video
+from ...worker.scheduler import parse_scan_cron
 from ...worker.tasks import TaskContext, enqueue_scan
 from ..deps import get_ctx
 
@@ -64,6 +65,15 @@ class LibraryUpdate(BaseModel):
     scan_depth: int | None = None
     exclude_patterns: list[str] | None = None
     enabled: bool | None = None
+
+
+_CRON_HINT = ("scan_cron 仅支持 '分 时 * * *'（每天）、'分 时 * * 周'（每周）、"
+              "'分 * * * *'（每小时）、'*/n * * * *'（每 n 分钟，n≥5）")
+
+
+def _validate_cron(cron: str) -> None:
+    if parse_scan_cron(cron) is None:
+        raise HTTPException(status_code=400, detail=_CRON_HINT)
 
 
 @router.get("/browse")
@@ -123,6 +133,7 @@ def list_libraries(ctx: TaskContext = Depends(get_ctx)) -> dict:
 
 @router.post("", status_code=201)
 def create_library(payload: LibraryCreate, ctx: TaskContext = Depends(get_ctx)) -> dict:
+    _validate_cron(payload.scan_cron)
     with ctx.SessionLocal() as session:
         existing = session.execute(
             select(MediaLibrary).where(MediaLibrary.root_path == payload.root_path)
@@ -146,6 +157,8 @@ def update_library(library_id: int, payload: LibraryUpdate, ctx: TaskContext = D
         if not lib:
             raise HTTPException(status_code=404, detail="媒体库不存在")
         data = payload.model_dump(exclude_unset=True)
+        if data.get("scan_cron") is not None:
+            _validate_cron(data["scan_cron"])
         if data.get("root_path"):
             duplicate = session.execute(
                 select(MediaLibrary).where(

@@ -1,18 +1,93 @@
 // 媒体库新增/编辑共用的表单字段，避免两处逐字重复。
 import FolderPicker from './FolderPicker'
 
+export type CronKind = 'daily' | 'weekly' | 'hourly' | 'every_n_minutes' | 'custom'
+
 export type LibraryFormState = {
   root_path: string
   name: string
   scan_cron: string
+  cron_kind: CronKind
+  cron_hour: number
+  cron_minute: number
+  cron_interval: number
+  cron_weekday: number
   scan_depth: number
   exclude_text: string
+}
+
+export type CronParts = {
+  kind: CronKind
+  hour: number
+  minute: number
+  interval: number
+  weekday: number
+}
+
+const WEEKDAY_CODES = ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN']
+const WEEKDAY_LABELS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
+
+/** 与后端 parse_scan_cron 同规则；解析不了归为 custom。 */
+export function parseCronParts(cron: string): CronParts {
+  const fallback: CronParts = { kind: 'custom', hour: 3, minute: 0, interval: 5, weekday: 0 }
+  const parts = (cron || '').trim().split(/\s+/)
+  if (parts.length !== 5) return fallback
+  const [minS, hourS, dom, mon, dow] = parts
+  if (dom !== '*' || mon !== '*') return fallback
+
+  if (minS.startsWith('*/')) {
+    if (hourS !== '*') return fallback
+    const n = Number(minS.slice(2))
+    if (!/^\d+$/.test(minS.slice(2)) || n < 5) return fallback
+    return { kind: 'every_n_minutes', hour: 0, minute: 0, interval: n, weekday: 0 }
+  }
+  if (hourS === '*') {
+    if (!/^\d+$/.test(minS)) return fallback
+    const m = Number(minS)
+    if (m > 59) return fallback
+    return { kind: 'hourly', hour: 0, minute: m, interval: 5, weekday: 0 }
+  }
+  if (!/^\d+$/.test(minS) || !/^\d+$/.test(hourS)) return fallback
+  const m = Number(minS), h = Number(hourS)
+  if (h > 23 || m > 59) return fallback
+  if (dow === '*') return { kind: 'daily', hour: h, minute: m, interval: 5, weekday: 0 }
+  const upper = dow.toUpperCase()
+  const wd = WEEKDAY_CODES.indexOf(upper)
+  if (wd >= 0) return { kind: 'weekly', hour: h, minute: m, interval: 5, weekday: wd }
+  if (/^[0-6]$/.test(dow)) return { kind: 'weekly', hour: h, minute: m, interval: 5, weekday: Number(dow) }
+  return fallback
+}
+
+/** 受控字段 → cron 字符串；custom 保留原表达式。 */
+export function buildCron(parts: CronParts, customCron: string): string {
+  switch (parts.kind) {
+    case 'daily': return `${parts.minute} ${parts.hour} * * *`
+    case 'weekly': return `${parts.minute} ${parts.hour} * * ${WEEKDAY_CODES[parts.weekday]}`
+    case 'hourly': return `${parts.minute} * * * *`
+    case 'every_n_minutes': return `*/${parts.interval} * * * *`
+    case 'custom': return customCron
+  }
 }
 
 export function LibraryFormFields({ form, onChange }: {
   form: LibraryFormState
   onChange: (field: keyof LibraryFormState, value: string | number) => void
 }) {
+  const parts: CronParts = {
+    kind: form.cron_kind, hour: form.cron_hour, minute: form.cron_minute,
+    interval: form.cron_interval, weekday: form.cron_weekday,
+  }
+
+  function updateCron(next: Partial<CronParts>) {
+    const merged = { ...parts, ...next }
+    onChange('cron_kind', merged.kind)
+    onChange('cron_hour', merged.hour)
+    onChange('cron_minute', merged.minute)
+    onChange('cron_interval', merged.interval)
+    onChange('cron_weekday', merged.weekday)
+    onChange('scan_cron', buildCron(merged, form.scan_cron))
+  }
+
   return (
     <>
       <label className="field full">
@@ -25,10 +100,63 @@ export function LibraryFormFields({ form, onChange }: {
         <input value={form.name} onChange={(e) => onChange('name', e.target.value)} placeholder="选填，如 欧美剧" />
       </label>
       <label className="field">
-        <span>扫盘时间（cron）</span>
-        <input value={form.scan_cron} onChange={(e) => onChange('scan_cron', e.target.value)}
-          placeholder="0 3 * * *" />
+        <span>扫盘周期</span>
+        <select value={form.cron_kind} onChange={(e) => updateCron({ kind: e.target.value as CronKind })}>
+          <option value="daily">每天</option>
+          <option value="weekly">每周</option>
+          <option value="hourly">每小时</option>
+          <option value="every_n_minutes">每 N 分钟</option>
+          <option value="custom">自定义 cron</option>
+        </select>
       </label>
+      {form.cron_kind === 'custom' ? (
+        <label className="field full">
+          <span>cron 表达式 <em>分 时 日 月 周</em></span>
+          <input value={form.scan_cron} onChange={(e) => onChange('scan_cron', e.target.value)}
+            placeholder="0 3 * * *" />
+        </label>
+      ) : (
+        <>
+          {(form.cron_kind === 'daily' || form.cron_kind === 'weekly') && (
+            <>
+              <label className="field">
+                <span>时</span>
+                <input type="number" min={0} max={23} value={form.cron_hour}
+                  onChange={(e) => updateCron({ hour: Number(e.target.value) })} />
+              </label>
+              <label className="field">
+                <span>分</span>
+                <input type="number" min={0} max={59} value={form.cron_minute}
+                  onChange={(e) => updateCron({ minute: Number(e.target.value) })} />
+              </label>
+            </>
+          )}
+          {form.cron_kind === 'weekly' && (
+            <label className="field">
+              <span>星期</span>
+              <select value={form.cron_weekday}
+                onChange={(e) => updateCron({ weekday: Number(e.target.value) })}>
+                {WEEKDAY_LABELS.map((label, i) => <option key={label} value={i}>{label}</option>)}
+              </select>
+            </label>
+          )}
+          {form.cron_kind === 'hourly' && (
+            <label className="field">
+              <span>分</span>
+              <input type="number" min={0} max={59} value={form.cron_minute}
+                onChange={(e) => updateCron({ minute: Number(e.target.value) })} />
+            </label>
+          )}
+          {form.cron_kind === 'every_n_minutes' && (
+            <label className="field">
+              <span>间隔（分钟）</span>
+              <input type="number" min={5} value={form.cron_interval}
+                onChange={(e) => updateCron({ interval: Number(e.target.value) })} />
+            </label>
+          )}
+        </>
+      )}
+      <div className="field-hint full">调度每分钟检查一次；间隔小于 5 分钟没有意义。</div>
       <label className="field">
         <span>扫描深度 <em>1 = 仅根目录</em></span>
         <input type="number" min={1} max={20} value={form.scan_depth}
