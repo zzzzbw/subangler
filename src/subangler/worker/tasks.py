@@ -354,7 +354,8 @@ def run_scan_library(ctx: TaskContext, library_id: int, job_id: int | None = Non
     orch = ctx.orchestrator(progress, job_id=job_id)
     infos = orch.scan_videos(root, to_refine)
 
-    # 全部解析完后统一复查（判断正在写入）：不一致的剔除，不计任何统计。
+    # 全部解析完后统一复查（判断正在写入）：指纹不一致计 skipped_unstable，
+    # os.stat 失败（文件被移走）计 failed，两者都不入库。
     current: dict[str, tuple[int, int]] = {}
     skipped_unstable: list[str] = []
     parse_failed: list[str] = []

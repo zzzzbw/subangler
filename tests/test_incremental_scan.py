@@ -1,7 +1,20 @@
-"""增量扫描测试（S01–S14）。
+"""增量扫描测试（S01–S15），用例对应 docs/增量扫描方案.md §11 测试矩阵。
 
-每个用例对应 docs/增量扫描方案.md §11 测试矩阵的对应行。
 解析部分 mock ctx.orchestrator().scan_videos，不真实调用 refine / MediaInfo。
+
+§11 行 → 用例：
+- 首次升级补指纹 / 第二次仍无指纹 → test_backfill_*
+- 第二次无变化 / mtime+size 变化 / 仅 mtime 变化 → test_second_scan_*, test_change_*
+- 新增视频 / 全量模式 → test_auto_download_only_scanned_new_videos, test_full_mode_*, test_auto_download_full_*
+- 删除失联 / 恢复 / 历史 missing 不计骤降 / 全失联 → test_missing_*, test_deleted_video_recovers_*, test_historical_*, test_all_rows_*
+- 移动 / 排除规则变化 / 根目录不存在 → test_move_*, test_exclude_pattern_*, test_missing_root_path_fails
+- 目录读错 / 单文件 stat 失败 / 正在写入 / 解析中被移走 → test_unreadable_dir_*, test_stat_error_*, test_unstable_*, test_file_removed_during_parse_*
+- 解析失败 → test_parse_failure_*
+- R1/R2 字幕对账 / 语言前缀 / 排序 → test_r1_*, test_r2_*, test_skip_existing_false_*
+- 自动下载目标空/开关关/幂等/消费 → test_auto_download_*
+- REFINE_VERSION 升级 → test_refine_version_bump_*, test_auto_download_excludes_*
+
+§11「全量扫描二次确认」是前端 confirm 文案，无自动化测试（见 S09 实现与 S16 手工清单）。
 """
 
 from __future__ import annotations
@@ -627,5 +640,193 @@ def test_auto_download_job_consumable_by_run_download_batch(scan_ctx, monkeypatc
     batch = run_download_batch(scan_ctx, payload["video_ids"], payload["languages"], job_id=auto_id)
     assert batch["downloaded"] == len(payload["video_ids"])
     assert fake_orch.download_video.call_count == len(payload["video_ids"])
+
+
+# ---------- S15 测试矩阵补齐（方案 §11 对应行见各用例 docstring） ----------
+
+def test_deleted_video_recovers_when_file_returns(scan_ctx, monkeypatch):
+    """§11「删除后恢复」：元数据复用，状态回到推导结果，脱离失联。"""
+    gone = _touch_video(scan_ctx, "gone.mkv")
+    _touch_video(scan_ctx, "keep.mkv")
+    _scan_ctx_with_fingerprint(scan_ctx, gone, status="scanned")
+    _mock_scan(scan_ctx, monkeypatch)
+    _run_scan_library(scan_ctx, scan_ctx.lib_id)
+    _os.unlink(gone)
+    _mock_scan(scan_ctx, monkeypatch)
+    first = _run_scan_library(scan_ctx, scan_ctx.lib_id)
+    assert first["missing"] == 1
+    _touch_video(scan_ctx, "gone.mkv")
+    _mock_scan(scan_ctx, monkeypatch)
+    second = _run_scan_library(scan_ctx, scan_ctx.lib_id)
+    # 重建的文件 mtime 已变 → changed；另一视频复用。脱离失联后状态归 scanned。
+    assert second["missing"] == 0
+    assert _db_video(scan_ctx, gone).status == "scanned"
+
+
+def test_needs_attention_recovers_when_file_returns(scan_ctx, monkeypatch):
+    """§11「需关注移走再移回」：复用元数据，状态 scanned，脱离失联。"""
+    gone = _touch_video(scan_ctx, "na.mkv")
+    _touch_video(scan_ctx, "keep.mkv")
+    _scan_ctx_with_fingerprint(scan_ctx, gone, status="needs_attention")
+    _mock_scan(scan_ctx, monkeypatch)
+    _run_scan_library(scan_ctx, scan_ctx.lib_id)
+    _os.unlink(gone)
+    _mock_scan(scan_ctx, monkeypatch)
+    _run_scan_library(scan_ctx, scan_ctx.lib_id)
+    _touch_video(scan_ctx, "na.mkv")
+    _mock_scan(scan_ctx, monkeypatch)
+    _run_scan_library(scan_ctx, scan_ctx.lib_id)
+    assert _db_video(scan_ctx, gone).status == "scanned"
+
+
+def test_exclude_pattern_change_does_not_full_rescan(scan_ctx, monkeypatch):
+    """§11「修改排除规则」：不触发全量；被排除的文件仍在盘上故不标失联（护栏 exists 确认）。"""
+    keep = _touch_video(scan_ctx, "keep.mkv")
+    excluded = _touch_video(scan_ctx, "excluded.mkv")
+    _mock_scan(scan_ctx, monkeypatch)
+    _run_scan_library(scan_ctx, scan_ctx.lib_id)
+    with scan_ctx.SessionLocal() as s:
+        s.get(_MediaLibrary, scan_ctx.lib_id).exclude_patterns = '["*excluded*"]'
+        s.commit()
+    factory = _mock_scan(scan_ctx, monkeypatch)
+    result = _run_scan_library(scan_ctx, scan_ctx.lib_id)
+    assert result["reparsed"] == 0 and result["missing"] == 0
+    # 被排除的视频本轮不出现，文件仍在盘上 → 护栏判定不计失联
+    assert factory.return_value.scan_videos.call_args_list[-1].args[1] == []
+    assert _db_video(scan_ctx, keep).status == "scanned"
+
+
+def test_missing_root_path_fails(scan_ctx, monkeypatch):
+    """§11「根目录不存在」：walk_once 抛错，任务失败，不改任何状态。"""
+    with scan_ctx.SessionLocal() as s:
+        s.get(_MediaLibrary, scan_ctx.lib_id).root_path = str(scan_ctx.root / "not-there")
+        s.commit()
+    _mock_scan(scan_ctx, monkeypatch)
+    with _pytest.raises(ValueError):
+        _run_scan_library(scan_ctx, scan_ctx.lib_id)
+
+
+def test_historical_missing_not_counted_in_drop(scan_ctx, monkeypatch):
+    """§11「40% 已是 missing」：历史行分子分母都不算，不误触发骤降。"""
+    for i in range(10):
+        _touch_video(scan_ctx, f"e{i}.mkv")
+    _mock_scan(scan_ctx, monkeypatch)
+    _run_scan_library(scan_ctx, scan_ctx.lib_id)
+    paths = [str(p) for p in sorted(scan_ctx.root.glob("e*.mkv"))]
+    with scan_ctx.SessionLocal() as s:
+        for p in paths[:4]:
+            s.execute(_select(_Video).where(_Video.path == p)).scalar_one().status = "missing"
+        s.commit()
+    # 4 个历史 missing 的文件也已不在盘上；剩下 6 行本轮只出现 4 个 → 失联 2 < max(5, 1)
+    for p in paths[:6]:
+        _os.unlink(p)
+    _mock_scan(scan_ctx, monkeypatch)
+    result = _run_scan_library(scan_ctx, scan_ctx.lib_id)
+    assert result["missing"] == 2
+    with scan_ctx.SessionLocal() as s:
+        assert sum(v.status == "missing" for v in s.execute(_select(_Video)).scalars()) == 6
+
+
+def test_all_rows_already_missing_does_not_trigger(scan_ctx, monkeypatch):
+    """§11「库里全是 missing」：分母为 0，不触发骤降，增量照常成功。"""
+    p = _touch_video(scan_ctx, "only.mkv")
+    _mock_scan(scan_ctx, monkeypatch)
+    _run_scan_library(scan_ctx, scan_ctx.lib_id)
+    with scan_ctx.SessionLocal() as s:
+        s.execute(_select(_Video)).scalar_one().status = "missing"
+        s.commit()
+    _os.unlink(p)
+    _touch_video(scan_ctx, "new.mkv")  # 避免空库护栏，本轮只看到新文件
+    _mock_scan(scan_ctx, monkeypatch)
+    result = _run_scan_library(scan_ctx, scan_ctx.lib_id)
+    assert result["added"] == 1 and result["missing"] == 0  # 历史 missing 不重复计数
+
+
+def test_stat_error_file_not_counted_as_missing(scan_ctx, monkeypatch):
+    """§11「单个文件 stat 失败」：该文件不计入失联，其余照常标失联。"""
+    p1 = _touch_video(scan_ctx, "bad.mkv")
+    p2 = _touch_video(scan_ctx, "gone.mkv")
+    _touch_video(scan_ctx, "keep.mkv")
+    _mock_scan(scan_ctx, monkeypatch)
+    _run_scan_library(scan_ctx, scan_ctx.lib_id)
+    _os.unlink(p2)  # gone.mkv 真删了
+    # bad.mkv 不删——它仍在目录里，只是 stat 失败，不应算失联
+
+    real_stat = _os.DirEntry.stat
+
+    def broken_stat(self, *, follow_symlinks=True):
+        if self.name == "bad.mkv":
+            raise OSError("bad file")
+        return real_stat(self, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(_os.DirEntry, "stat", broken_stat)
+    _mock_scan(scan_ctx, monkeypatch)
+    result = _run_scan_library(scan_ctx, scan_ctx.lib_id)
+    assert result["missing"] == 1  # 只有 gone.mkv 被标失联，bad.mkv 因 stat 失败跳过
+    assert _db_video(scan_ctx, p1).status != "missing"
+
+
+def test_unreadable_dir_skips_missing_marking(scan_ctx, monkeypatch):
+    """§11「子目录读取出错」：任务成功，不标失联，摘要列出该目录。"""
+    p = _touch_video(scan_ctx, "sub/gone.mkv")
+    _touch_video(scan_ctx, "keep.mkv")
+    _mock_scan(scan_ctx, monkeypatch)
+    _run_scan_library(scan_ctx, scan_ctx.lib_id)
+    _os.unlink(p)
+
+    real_scandir = _os.scandir
+    sub = str(scan_ctx.root / "sub")
+
+    def broken_scandir(path):
+        if str(path) == sub:
+            raise OSError("access denied")
+        return real_scandir(path)
+
+    monkeypatch.setattr(_os, "scandir", broken_scandir)
+    _mock_scan(scan_ctx, monkeypatch)
+    result = _run_scan_library(scan_ctx, scan_ctx.lib_id)
+    assert result["missing"] == 0 and sub in result["unreadable_dirs"]
+
+
+def test_new_file_with_current_mtime_processed_immediately(scan_ctx, monkeypatch):
+    """§11「刚放入的新文件」：mtime 就是当前时间，立即解析入库。"""
+    p = _touch_video(scan_ctx, "brandnew.mkv")
+    factory = _mock_scan(scan_ctx, monkeypatch)
+    result = _run_scan_library(scan_ctx, scan_ctx.lib_id)
+    assert result["added"] == 1
+    assert factory.return_value.scan_videos.call_args_list[-1].args[1] == [p]
+
+
+def test_file_removed_during_parse_counts_failed(scan_ctx, monkeypatch):
+    """§11「解析期间文件被移走」：复查 os.stat 失败计 failed，不入库。"""
+    p = _touch_video(scan_ctx, "vanish.mkv")
+    _touch_video(scan_ctx, "keep.mkv")
+
+    def fake(root, paths):
+        for path in paths:
+            if path == p:
+                _os.unlink(path)  # 解析期间被移走
+        return [{"path": path, "name": _os.path.basename(path), "title": "T", "year": 2020,
+                 "season": None, "episode": None, "hashes": {}, "frame_rate": None,
+                 "subtitle_languages": [], "duration": 600} for path in paths]
+
+    factory = MagicMock()
+    factory.return_value.scan_videos.side_effect = fake
+    monkeypatch.setattr(scan_ctx, "orchestrator", factory)
+    result = _run_scan_library(scan_ctx, scan_ctx.lib_id)
+    assert result["failed"] == 1 and result["added"] == 1
+    assert _db_video(scan_ctx, p) is None
+
+
+def test_skip_existing_false_embedded_zh_enters_auto_download(scan_ctx, monkeypatch):
+    """§11「skip_existing=false 内嵌中文」：状态 scanned，进入自动下载。"""
+    p = _touch_video(scan_ctx, "embedded.mkv")
+    _touch_video(scan_ctx, "keep.mkv")
+    scan_ctx.config_store.set("output.skip_existing", False)
+    job_id = _make_scan_job(scan_ctx)
+    _mock_scan_langs(scan_ctx, monkeypatch, {p: ["zh"]})
+    result = _run_scan_library(scan_ctx, scan_ctx.lib_id, job_id=job_id)
+    assert _db_video(scan_ctx, p).status == "scanned"
+    assert result["auto_download_job_id"] is not None
 
 
