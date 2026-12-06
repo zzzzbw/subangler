@@ -5,7 +5,7 @@ import type { Video, Library } from '../types'
 import { Badge, Card, Empty, ErrorBox, Spinner, Pager, PageHead, baseName, hasLanguage, isAbnormal, langLabel, langMatches, type ToastPush } from '../components/ui'
 import { useUrlQuery } from '../hooks/useUrlQuery'
 
-type StatusFilter = 'all' | 'missing_zh' | 'has_subtitle' | 'embedded' | 'external' | 'needs_attention'
+type StatusFilter = 'all' | 'missing_zh' | 'has_subtitle' | 'embedded' | 'external' | 'needs_attention' | 'missing'
 const PAGE_SIZES = [20, 50, 100, 200]
 
 export default function Videos({ push }: { push: ToastPush }) {
@@ -55,9 +55,9 @@ export default function Videos({ push }: { push: ToastPush }) {
 
   if (videos === null) return error ? <ErrorBox message={error} onRetry={load} /> : <Spinner />
 
-  const pageIds = videos.map((v) => v.id)
-  const allPageSelected = pageIds.length > 0 && pageIds.every((id) => selected.has(id))
-  const focusOnPage = focusVideo != null && pageIds.includes(focusVideo)
+  const selectableIds = videos.filter((v) => v.status !== 'missing').map((v) => v.id)
+  const allPageSelected = selectableIds.length > 0 && selectableIds.every((id) => selected.has(id))
+  const focusOnPage = focusVideo != null && selectableIds.includes(focusVideo)
 
   return (
     <div className="page">
@@ -69,7 +69,7 @@ export default function Videos({ push }: { push: ToastPush }) {
       <Card>
         <div className="filter-bar">
           <div className="segmented">
-            {([['all', '全部'], ['missing_zh', '缺失字幕'], ['has_subtitle', '已有字幕'], ['embedded', '内嵌已有'], ['external', '外挂已有'], ['needs_attention', '字幕异常']] as [StatusFilter, string][]).map(([key, label]) => (
+            {([['all', '全部'], ['missing_zh', '缺失字幕'], ['has_subtitle', '已有字幕'], ['embedded', '内嵌已有'], ['external', '外挂已有'], ['needs_attention', '字幕异常'], ['missing', '文件失联']] as [StatusFilter, string][]).map(([key, label]) => (
               <button key={key} className={status === key ? 'active' : ''}
                 onClick={() => updateParam('status', key === 'all' ? '' : key)}>{label}</button>
             ))}
@@ -83,7 +83,7 @@ export default function Videos({ push }: { push: ToastPush }) {
           <label className="inline-check">
             <input type="checkbox" checked={allPageSelected} onChange={(e) => setSelected((prev) => {
               const next = new Set(prev)
-              for (const id of pageIds) { if (e.target.checked) next.add(id); else next.delete(id) }
+              for (const id of selectableIds) { if (e.target.checked) next.add(id); else next.delete(id) }
               return next
             })} />
             全选本页
@@ -154,14 +154,15 @@ function VideoRow({ video, selected, focused, onToggle, push, onChanged }: {
   // 内嵌轨（MediaInfo 探测）与外挂字幕文件是两回事：外挂优先展示，内嵌单独标注。
   const embeddedLangs = (video.embedded_langs || '').split(',').map((s) => s.trim()).filter(Boolean)
   const hasEmbedded = (l: string) => embeddedLangs.some((e) => langMatches(e, l))
-  const statusTone = video.status === 'has_subtitle' ? 'ok'
-    : video.status === 'embedded_subtitle' ? 'ok'
-      : isAbnormal(video) ? 'error'
-        : isMissing(video) ? 'warn' : 'muted'
+  const statusTone = video.status === 'missing' ? 'muted'
+    : video.status === 'has_subtitle' ? 'ok'
+      : video.status === 'embedded_subtitle' ? 'ok'
+        : isAbnormal(video) ? 'error'
+          : lacksSubtitle(video) ? 'warn' : 'muted'
 
   return (
     <div id={`video-${video.id}`} className={`video-row ${focused ? 'focused' : ''}`}>
-      <span className="col-check"><input type="checkbox" checked={selected} onChange={onToggle} /></span>
+      <span className="col-check"><input type="checkbox" checked={selected} onChange={onToggle} disabled={video.status === 'missing'} /></span>
       <span className="col-title">
         <span className="video-title-main">{video.title || baseName(video.path)} {video.episode ? `· E${video.episode}` : ''}</span>
         <span className="video-path">{baseName(video.path)}</span>
@@ -179,7 +180,7 @@ function VideoRow({ video, selected, focused, onToggle, push, onChanged }: {
         })}
       </span>
       <span className="col-actions">
-        {(missingLangs.length > 0 || isMissing(video)) && (
+        {video.status !== 'missing' && (missingLangs.length > 0 || lacksSubtitle(video)) && (
           <button className="btn btn-sm" onClick={downloadOne} disabled={busy}>{busy ? '…' : '↓ 下载'}</button>
         )}
       </span>
@@ -187,14 +188,14 @@ function VideoRow({ video, selected, focused, onToggle, push, onChanged }: {
   )
 }
 
-// 历史库可能残留 missing/pending/failed 等旧状态；后端已不再写入，仅在展示时兜底。
-function isMissing(v: Video): boolean {
-  return ['missing', 'pending'].includes(v.status)
+// 历史库残留的 pending 只用于展示兜底；missing 是文件失联，不是缺字幕。
+function lacksSubtitle(v: Video): boolean {
+  return v.status === 'pending'
 }
 function statusLabel(s: string): string {
   const map: Record<string, string> = {
     has_subtitle: '外挂已有', embedded_subtitle: '内嵌已有',
-    needs_attention: '字幕异常', scanned: '已扫描',
+    needs_attention: '字幕异常', scanned: '已扫描', missing: '文件失联',
   }
   // 兜底：旧数据的历史状态值直接显示原文，避免空白。
   return map[s] || s

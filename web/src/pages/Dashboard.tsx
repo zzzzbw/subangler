@@ -6,7 +6,7 @@ import { Badge, Card, CheckList, Dot, Empty, ErrorBox, PageHead, Spinner, baseNa
 
 type VideoStats = {
   total: number; has_subtitle: number; needs_attention: number; embedded: number;
-  scanned: number; missing_zh: number; coverage: number
+  scanned: number; missing_zh: number; missing_files: number; coverage: number
 }
 
 export default function Dashboard({ push }: { push: ToastPush }) {
@@ -69,7 +69,7 @@ export default function Dashboard({ push }: { push: ToastPush }) {
         </>} />
 
       <div className="stat-grid">
-        <StatCard label="视频总数" value={stats.total} tone="accent" sub={`${hasSub} 集已有中文字幕`} />
+        <StatCard label="视频总数" value={stats.total} tone="accent" sub={`${hasSub} 集已有中文字幕${stats.missing_files > 0 ? `（其中 ${stats.missing_files} 个文件失联，不计入缺失）` : ''}`} />
         <StatCard label="缺失中文字幕" value={missingZh} tone={missingZh ? 'warn' : 'ok'} sub="无中文外挂或内嵌字幕" to="/videos?status=missing_zh" />
         <StatCard label="覆盖率" value={`${coverage}%`} tone={coverage >= 80 ? 'ok' : 'warn'} sub="有中文字幕的剧集占比" />
         <StatCard label="可用字幕源" value={`${enabledProviders.length}/${providers.length}`}

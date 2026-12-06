@@ -13,9 +13,10 @@ from ..deps import get_ctx
 router = APIRouter(prefix="/api/videos", tags=["videos"], dependencies=[Depends(require_user)])
 
 # 前端筛选标签 -> 后端实际状态集合。
-# 视频真实状态只有四种：scanned / has_subtitle / embedded_subtitle / needs_attention；
-# missing / pending / failed 是历史幻影值，后端从不写入，仅旧库数据可能残留。
+# 视频状态：scanned / has_subtitle / embedded_subtitle / needs_attention / missing（文件失联）；
+# pending / failed 是历史幻影值，后端从不写入，仅旧库数据可能残留。
 _STATUS_GROUPS: dict[str, tuple[str, ...]] = {
+    "missing": ("missing",),
     "needs_attention": ("needs_attention",),
     # 「已有字幕」= 内嵌轨已有 或 外挂文件已有；另提供两个细分筛选。
     "has_subtitle": ("has_subtitle", "embedded_subtitle"),
@@ -43,8 +44,8 @@ def _has_embedded_lang(lang: str):
 
 
 def _missing_lang_condition(lang: str):
-    """缺某语言 = 既无该语言外挂字幕文件，也无该语言内嵌轨。"""
-    return and_(~_has_subtitle_lang(lang), ~_has_embedded_lang(lang))
+    """缺某语言 = 既无该语言外挂字幕文件，也无该语言内嵌轨；失联视频不算缺字幕。"""
+    return and_(~_has_subtitle_lang(lang), ~_has_embedded_lang(lang), Video.status != "missing")
 
 
 def _status_condition(status: str | None):
@@ -76,10 +77,14 @@ def video_stats(ctx: TaskContext = Depends(get_ctx)) -> dict:
         needs_attention = session.execute(
             select(func.count()).select_from(Video).where(Video.status.in_(("needs_attention", "failed")))
         ).scalar_one()
-    missing = total - has_subtitle
+        missing_files = session.execute(
+            select(func.count()).select_from(Video).where(Video.status == "missing")
+        ).scalar_one()
+    missing = total - has_subtitle - missing_files
     return {
         "total": total,
         "has_subtitle": has_subtitle,
+        "missing_files": missing_files,
         "needs_attention": needs_attention,
         "embedded": embedded,
         "scanned": scanned,
@@ -93,7 +98,8 @@ def video_options(ctx: TaskContext = Depends(get_ctx)) -> dict:
     """轻量视频选项列表（供下拉框使用，不查询字幕明细）。"""
     with ctx.SessionLocal() as session:
         rows = session.execute(
-            select(Video.id, Video.title, Video.path, Video.episode).order_by(Video.id)
+            select(Video.id, Video.title, Video.path, Video.episode)
+            .where(Video.status != "missing").order_by(Video.id)
         ).all()
     return {
         "items": [

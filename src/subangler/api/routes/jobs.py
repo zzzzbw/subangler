@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import AsyncGenerator
+from typing import Any, AsyncGenerator
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
@@ -12,7 +12,7 @@ from pydantic import BaseModel
 from sqlalchemy import desc, func, select
 
 from ...auth import require_user
-from ...core.models import DecisionLog, Job
+from ...core.models import DecisionLog, Job, Video
 from ...worker.tasks import TaskContext
 from ..deps import get_ctx
 
@@ -22,6 +22,7 @@ router = APIRouter(prefix="/api/jobs", tags=["jobs"], dependencies=[Depends(requ
 class DownloadRequest(BaseModel):
     video_ids: list[int]
     languages: list[str] | None = None
+    source_job_id: int | None = None
 
 
 @router.post("/download")
@@ -29,9 +30,17 @@ def create_download(payload: DownloadRequest, ctx: TaskContext = Depends(get_ctx
     if not payload.video_ids:
         raise HTTPException(status_code=400, detail="video_ids 不能为空")
     # 系统固定为单中文：无论调用方传什么语言都收敛为中文。
-    body = {"video_ids": payload.video_ids, "languages": ["zh"]}
-    job = Job(type="download_batch", payload_json=json.dumps(body), state="PENDING")
+    body: dict[str, Any] = {"video_ids": payload.video_ids, "languages": ["zh"]}
+    if payload.source_job_id is not None:
+        body["source_job_id"] = payload.source_job_id
     with ctx.SessionLocal() as session:
+        missing_ids = list(session.execute(
+            select(Video.id).where(Video.id.in_(payload.video_ids), Video.status == "missing")
+        ).scalars().all())
+        if missing_ids:
+            raise HTTPException(status_code=400,
+                                detail=f"视频文件失联，无法下载：{', '.join(map(str, missing_ids))}")
+        job = Job(type="download_batch", payload_json=json.dumps(body), state="PENDING")
         session.add(job)
         session.commit()
         session.refresh(job)

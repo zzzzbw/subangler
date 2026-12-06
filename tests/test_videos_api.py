@@ -116,3 +116,38 @@ def test_page_size_param(client_and_ctx):
     assert len(r["items"]) == 2
 
 
+
+
+def test_missing_video_stats_filter_and_download_rejection(tmp_path, monkeypatch):
+    """S07：失联视频的统计口径、筛选、排除与下载拒绝。"""
+    monkeypatch.setenv("ADMIN_USERNAME", "admin")
+    monkeypatch.setenv("ADMIN_PASSWORD", "test-pass-123")
+    db = tmp_path / "missing.db"
+    store = ConfigStore(db_path=db, secret_path=tmp_path / "secret.key")
+    ctx = TaskContext(db_path=str(db), config_store=store)
+    monkeypatch.setenv("SUBANGLER_DB_PATH", str(db))
+    reset_config_store()
+    auth_db = str(tmp_path / "auth.db")
+    set_auth_manager(AuthManager(db_path=auth_db))
+    init_auth_from_config(db_path=auth_db)
+    with ctx.SessionLocal() as s:
+        lib = MediaLibrary(root_path="/media", name="TV")
+        s.add(lib); s.flush()
+        s.add(Video(library_id=lib.id, path="/media/missing.mkv", status="missing"))
+        s.add(Video(library_id=lib.id, path="/media/ok.mkv", status="scanned"))
+        s.commit()
+    from subangler.main import app
+    with TestClient(app) as c:
+        assert c.post("/api/auth/login", json={
+            "username": "admin", "password": "test-pass-123"
+        }).status_code == 200
+        stats = c.get("/api/videos/stats").json()
+        assert stats["total"] == 2 and stats["missing_files"] == 1
+        assert stats["missing_zh"] == 1 and stats["scanned"] == 1
+        assert c.get("/api/videos?status=missing").json()["total"] == 1
+        assert c.get("/api/videos?status=missing_zh").json()["total"] == 1
+        miss_id = c.get("/api/videos?status=missing").json()["items"][0]["id"]
+        resp = c.post("/api/jobs/download", json={"video_ids": [miss_id]})
+        assert resp.status_code == 400 and str(miss_id) in resp.json()["detail"]
+        assert all(i["id"] != miss_id for i in c.get("/api/videos/options").json()["items"])
+    ctx.close()
