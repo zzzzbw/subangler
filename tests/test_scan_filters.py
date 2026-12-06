@@ -6,7 +6,13 @@ from pathlib import Path
 
 import pytest
 
-from subangler.core.subliminal_adapter import collect_video_paths, _match_excluded
+from subangler.core.subliminal_adapter import (
+    collect_video_paths,
+    _match_excluded,
+    is_same_base_language,
+    match_sibling_subtitles,
+    walk_once,
+)
 
 
 def _touch(root: Path, rel: str) -> Path:
@@ -78,3 +84,127 @@ def test_match_excluded_glob_on_relpath_and_name():
     assert _match_excluded("Season 1/ep01.mkv", "ep01.mkv", ["Season 1/*"])
     assert _match_excluded("a/b.mkv", "b.mkv", ["a\\b.mkv"])
     assert not _match_excluded("Season 1/ep01.mkv", "ep01.mkv", ["Season 2/*"])
+
+
+def test_walk_once_returns_videos_files_and_respects_depth(tmp_path: Path):
+    root = tmp_path / "lib"
+    for rel in ("a.mkv", "a.zh.srt", "a.nfo", "sub/b.mkv", "sub/b.zh-Hans.ass", "sub/c.txt", ".hidden/x.mkv"):
+        _touch(root, rel)
+    listing = walk_once(root, scan_depth=2)
+    assert set(_rel_paths(root, list(listing.videos))) == {"a.mkv", "sub/b.mkv"}
+    assert {"a.zh.srt", "a.nfo"} <= listing.files[str(root)]
+    sub = root / "sub"
+    assert {"b.mkv", "b.zh-Hans.ass", "c.txt"} <= listing.files[str(sub)]
+    assert str(root / ".hidden") not in listing.files
+    assert set(_rel_paths(root, list(walk_once(root, scan_depth=1).videos))) == {"a.mkv"}
+
+
+def test_walk_once_separates_dir_errors_and_stat_errors(tmp_path: Path, monkeypatch):
+    root = tmp_path / "lib"
+    _touch(root, "a.mkv")
+    _touch(root, "sub/b.mkv")
+
+    real_scandir = os.scandir
+
+    def broken_scandir(path):
+        if str(path) == str(root / "sub"):
+            raise OSError("access denied")
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", broken_scandir)
+    listing = walk_once(root, scan_depth=3)
+    assert str(root / "sub") in listing.errors
+    assert str(root / "a.mkv") in listing.videos
+
+    monkeypatch.undo()
+    real_stat = os.DirEntry.stat
+
+    def broken_stat(self, *, follow_symlinks=True):
+        if self.name == "a.mkv":
+            raise OSError("bad file")
+        return real_stat(self, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(os.DirEntry, "stat", broken_stat)
+    listing2 = walk_once(root, scan_depth=3)
+    assert str(root / "a.mkv") in listing2.stat_errors
+    assert listing2.errors == []
+    assert str(root / "sub" / "b.mkv") in listing2.videos
+
+
+def test_is_same_base_language():
+    assert is_same_base_language("zh-CN", ["zh"])
+    assert is_same_base_language("zho", ["zh"])
+    assert is_same_base_language("zh-Hans", ["zh"])
+    assert not is_same_base_language("yue", ["zh"])
+    assert not is_same_base_language("en", ["zh"])
+    assert not is_same_base_language("not-a-lang", ["zh"])
+
+
+def test_match_sibling_subtitles_sorted_and_stable():
+    files = {"a.mkv", "a.zh.srt", "a.zh-Hans.ass", "a.zh-TW.srt", "a.yue.srt",
+             "a.en.srt", "ab.zh.srt", "a.srt"}
+    expected = [("zh", "a.zh.srt"), ("zh", "a.zh-TW.srt"), ("zh", "a.zh-Hans.ass")]
+    assert match_sibling_subtitles("/m/a.mkv", files, ["zh"]) == expected
+    assert match_sibling_subtitles("/m/a.mkv", set(reversed(list(files))), ["zh"]) == expected
+
+
+def test_walk_once_returns_videos_files_and_respects_depth(tmp_path: Path):
+    root = tmp_path / "lib"
+    for rel in ("a.mkv", "a.zh.srt", "a.nfo", "sub/b.mkv", "sub/b.zh-Hans.ass", "sub/c.txt", ".hidden/x.mkv"):
+        _touch(root, rel)
+    listing = walk_once(root, scan_depth=2)
+    assert set(_rel_paths(root, list(listing.videos))) == {"a.mkv", "sub/b.mkv"}
+    assert {"a.zh.srt", "a.nfo"} <= listing.files[str(root)]
+    sub = root / "sub"
+    assert {"b.mkv", "b.zh-Hans.ass", "c.txt"} <= listing.files[str(sub)]
+    assert str(root / ".hidden") not in listing.files
+    assert set(_rel_paths(root, list(walk_once(root, scan_depth=1).videos))) == {"a.mkv"}
+
+
+def test_walk_once_separates_dir_errors_and_stat_errors(tmp_path: Path, monkeypatch):
+    root = tmp_path / "lib"
+    _touch(root, "a.mkv")
+    _touch(root, "sub/b.mkv")
+
+    real_scandir = os.scandir
+
+    def broken_scandir(path):
+        if str(path) == str(root / "sub"):
+            raise OSError("access denied")
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", broken_scandir)
+    listing = walk_once(root, scan_depth=3)
+    assert str(root / "sub") in listing.errors
+    assert str(root / "a.mkv") in listing.videos
+
+    monkeypatch.undo()
+    real_stat = os.DirEntry.stat
+
+    def broken_stat(self, *, follow_symlinks=True):
+        if self.name == "a.mkv":
+            raise OSError("bad file")
+        return real_stat(self, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(os.DirEntry, "stat", broken_stat)
+    listing2 = walk_once(root, scan_depth=3)
+    assert str(root / "a.mkv") in listing2.stat_errors
+    assert listing2.errors == []
+    assert str(root / "sub" / "b.mkv") in listing2.videos
+
+
+def test_is_same_base_language():
+    assert is_same_base_language("zh-CN", ["zh"])
+    assert is_same_base_language("zho", ["zh"])
+    assert is_same_base_language("zh-Hans", ["zh"])
+    assert not is_same_base_language("yue", ["zh"])
+    assert not is_same_base_language("en", ["zh"])
+    assert not is_same_base_language("not-a-lang", ["zh"])
+
+
+def test_match_sibling_subtitles_sorted_and_stable():
+    files = {"a.mkv", "a.zh.srt", "a.zh-Hans.ass", "a.zh-TW.srt", "a.yue.srt",
+             "a.en.srt", "ab.zh.srt", "a.srt"}
+    expected = [("zh", "a.zh.srt"), ("zh", "a.zh-TW.srt"), ("zh", "a.zh-Hans.ass")]
+    assert match_sibling_subtitles("/m/a.mkv", files, ["zh"]) == expected
+    assert match_sibling_subtitles("/m/a.mkv", set(reversed(list(files))), ["zh"]) == expected

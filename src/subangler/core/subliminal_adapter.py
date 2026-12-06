@@ -12,6 +12,7 @@ from __future__ import annotations
 import fnmatch
 import logging
 import os
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterable
@@ -24,6 +25,9 @@ from subliminal.subtitle import Subtitle
 from subliminal.video import Video
 
 logger = logging.getLogger(__name__)
+
+# 解析逻辑升级时手工加 1，全库会重新解析一次（增量扫描的指纹第三项）。
+REFINE_VERSION = 1
 
 # 配置里的语言码是 alpha2（zh/en），babelfish 构造需用 fromalpha2
 _ALPHA3 = {"zh": "zho", "en": "eng", "ja": "jpn", "ko": "kor", "fr": "fra", "de": "deu", "es": "spa"}
@@ -123,6 +127,10 @@ class SubliminalKernel:
             str(path), age=age, scan_depth=scan_depth, exclude_patterns=exclude_patterns
         )
 
+    def scan_video(self, path: str | Path) -> Video:
+        """解析单个视频文件（增量扫描/下载复用时用，不扫描目录）。"""
+        return subliminal_scan_video(str(path))
+
     # ---- 元数据补全 ----
     def refine(self, video: Video, refiners: list[str] | None = None) -> Video:
         try:
@@ -161,6 +169,72 @@ def subliminal_scan_videos(path: str, *, age: timedelta | None = None) -> list[V
     return list(scan_videos(path, age=age))
 
 
+def subliminal_scan_video(path: str) -> Video:
+    from subliminal import scan_video
+
+    return scan_video(path)
+
+
+def is_same_base_language(code: str, languages: Iterable[str]) -> bool:
+    """按基础语言（alpha3）判断 code 是否属于 languages 之一。
+
+    目标语言为 zh 时 zh/zho/zh-CN/zh-TW/zh-Hans/zh-Hant 命中，yue/en 不命中。
+    """
+    try:
+        target = Language.fromietf(str(code).strip().replace("_", "-"))
+    except (ValueError, TypeError):
+        return False
+    for candidate in languages:
+        try:
+            other = Language.fromietf(str(candidate).strip().replace("_", "-"))
+        except (ValueError, TypeError):
+            continue
+        if other.alpha3 == target.alpha3:
+            return True
+    return False
+
+
+def match_sibling_subtitles(
+    video_path: str,
+    dir_files: Iterable[str],
+    languages: Iterable[str],
+) -> list[tuple[str, str]]:
+    """找同目录的外挂字幕文件，返回 [(命中的目标语言码, 文件名)]。
+
+    规则对齐 Subliminal 的 search_external_subtitles，但不做 listdir：
+    文件名以「视频主文件名.」开头、扩展名在 SUBTITLE_EXTENSIONS 中、
+    中间第一段为语言码且基础语言命中。结果按 .srt 优先、扩展名顺序、
+    文件名升序排列（dir_files 通常是 set，必须排序保证稳定）。
+    """
+    from subliminal.subtitle import SUBTITLE_EXTENSIONS
+
+    base = os.path.splitext(os.path.basename(str(video_path)))[0]
+    prefix = (base + ".").lower()
+    ext_order = {".srt": 0, ".ass": 1, ".ssa": 2, ".vtt": 3, ".sub": 4, ".txt": 5, ".mpl": 6, ".smi": 7}
+    found: list[tuple[str, str, str]] = []  # (目标语言, 文件名, 语言段)
+    for filename in dir_files:
+        lower = filename.lower()
+        if not lower.startswith(prefix):
+            continue
+        ext = os.path.splitext(lower)[1]
+        if ext not in SUBTITLE_EXTENSIONS:
+            continue
+        # 语言段 = 主文件名后到下一个 "." 为止；下划线按连字符处理
+        rest = filename[len(prefix):]
+        lang_part = rest.split(".", 1)[0].replace("_", "-")
+        if not lang_part:
+            continue
+        for lang in languages:
+            if is_same_base_language(lang_part, [lang]):
+                found.append((lang, filename, lang_part))
+                break
+    # .srt 优先；同扩展名语言段更精确（更短，如 zh 优于 zh-TW）优先；再按文件名。
+    found.sort(key=lambda item: (
+        ext_order.get(os.path.splitext(item[1].lower())[1], 99), len(item[2]), item[2], item[1]
+    ))
+    return [(lang, filename) for lang, filename, _ in found]
+
+
 def _match_excluded(rel_path: str, name: str, patterns: Iterable[str]) -> bool:
     """排除规则：glob 风格，命中相对路径或文件名任一即跳过。
 
@@ -176,17 +250,27 @@ def _match_excluded(rel_path: str, name: str, patterns: Iterable[str]) -> bool:
     return False
 
 
-def collect_video_paths(
+@dataclass
+class DirListing:
+    """一次遍历的结果：视频文件指纹、每目录文件名、读错目录、stat 失败文件。"""
+
+    videos: dict[str, tuple[int, int]] = field(default_factory=dict)
+    files: dict[str, set[str]] = field(default_factory=dict)
+    errors: list[str] = field(default_factory=list)
+    stat_errors: list[str] = field(default_factory=list)
+
+
+def walk_once(
     root: str | Path,
     *,
     scan_depth: int | None = None,
     exclude_patterns: list[str] | None = None,
-) -> list[str]:
-    """按每库配置遍历目录，返回视频文件路径。
+) -> DirListing:
+    """一次 os.scandir 递归，返回视频指纹 + 每目录文件名清单。
 
-    - scan_depth：相对根目录的最大层级，1 表示仅根目录；None 表示不限。
-    - exclude_patterns：glob 规则，命中相对路径/文件名即跳过该文件或整个子目录。
-    隐藏目录（.开头）与 sample 目录始终跳过，与 subliminal 原生行为一致。
+    遍历规则与 collect_video_paths 完全一致（深度、隐藏/sample 目录、排除规则、
+    正反斜杠）。区别在于：单文件 stat 失败记 stat_errors 且不进 videos；
+    目录 scandir 失败记 errors，都只记录不中断遍历。
     """
     from subliminal.video import VIDEO_EXTENSIONS
 
@@ -198,34 +282,64 @@ def collect_video_paths(
 
     patterns = [p for p in (exclude_patterns or []) if str(p).strip()]
     max_depth = scan_depth if (scan_depth is not None and scan_depth >= 1) else None
-    found: list[str] = []
-    for dirpath, dirnames, filenames in os.walk(root_path):
-        current = Path(dirpath)
-        rel = current.relative_to(root_path)
+    listing = DirListing()
+
+    def visit(current: Path, rel: Path) -> None:
         rel_str = "." if str(rel) == "." else str(rel)
-        # 深度判断：根目录层级为 1
         level = 1 if rel_str == "." else len(rel.parts) + 1
-        if max_depth is not None and level >= max_depth:
-            dirnames[:] = []
+        # 深度到限时本目录不再深入子目录，但仍处理本目录的文件。
+        can_descend = max_depth is None or level < max_depth
 
-        kept_dirs: list[str] = []
-        for dirname in dirnames:
-            if dirname.startswith(".") or dirname.lower() == "sample":
-                continue
-            dir_rel = dirname if rel_str == "." else str(rel / dirname)
-            if _match_excluded(dir_rel, dirname, patterns):
-                continue
-            kept_dirs.append(dirname)
-        dirnames[:] = kept_dirs
+        try:
+            entries = list(os.scandir(current))
+        except OSError as exc:
+            logger.warning("扫描目录失败 %s: %s", current, exc)
+            listing.errors.append(str(current))
+            return
 
-        for filename in filenames:
-            if Path(filename).suffix.lower() not in VIDEO_EXTENSIONS:
+        kept_names: set[str] = set()
+        subdirs: list[tuple[Path, Path]] = []
+        for entry in entries:
+            name = entry.name
+            kept_names.add(name)
+            if entry.is_dir(follow_symlinks=False):
+                if name.startswith(".") or name.lower() == "sample":
+                    continue
+                dir_rel = Path(name) if rel_str == "." else rel / name
+                if _match_excluded(str(dir_rel), name, patterns):
+                    continue
+                if can_descend:
+                    subdirs.append((Path(entry.path), dir_rel))
                 continue
-            file_rel = filename if rel_str == "." else str(rel / filename)
-            if _match_excluded(file_rel, filename, patterns):
+            if Path(name).suffix.lower() not in VIDEO_EXTENSIONS:
                 continue
-            found.append(str(current / filename))
-    return sorted(found)
+            file_rel = name if rel_str == "." else str(rel / name)
+            if _match_excluded(file_rel, name, patterns):
+                continue
+            try:
+                st = entry.stat(follow_symlinks=False)
+            except OSError as exc:
+                logger.warning("读取文件属性失败 %s: %s", entry.path, exc)
+                listing.stat_errors.append(str(entry.path))
+                continue
+            listing.videos[str(entry.path)] = (st.st_mtime_ns, st.st_size)
+
+        listing.files[str(current)] = kept_names
+        for subdir_path, subdir_rel in subdirs:
+            visit(subdir_path, subdir_rel)
+
+    visit(root_path, Path("."))
+    return listing
+
+
+def collect_video_paths(
+    root: str | Path,
+    *,
+    scan_depth: int | None = None,
+    exclude_patterns: list[str] | None = None,
+) -> list[str]:
+    """按每库配置遍历目录，返回视频文件路径（签名与行为保持不变）。"""
+    return sorted(walk_once(root, scan_depth=scan_depth, exclude_patterns=exclude_patterns).videos)
 
 
 def scan_videos_filtered(
