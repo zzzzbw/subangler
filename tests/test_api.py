@@ -388,3 +388,32 @@ def test_video_stats_and_options_not_truncated(client):
     assert body["missing_zh"] == 1001
     assert body["coverage"] == 0
     assert len(client.get("/api/videos/options").json()["items"]) == 1001
+
+
+def test_update_library_root_path_rebases_video_and_subtitle(client, tmp_path):
+    """S05：改根路径时级联更新该库视频与字幕记录的路径前缀。"""
+    from subangler.config import get_config_store
+    from subangler.core.models import MediaLibrary, Subtitle, Video
+
+    client.post("/api/auth/login", json={"username": "admin", "password": "test-password-123"})
+    old_root = str(tmp_path / "old")
+    new_root = str(tmp_path / "new")
+    from subangler.worker.tasks import TaskContext
+    ctx = TaskContext(db_path=str(get_config_store().db_path), config_store=get_config_store())
+    with ctx.SessionLocal() as s:
+        lib = MediaLibrary(root_path=old_root, name="lib")
+        s.add(lib); s.flush()
+        v = Video(library_id=lib.id, path=old_root + "\\a.mkv", status="scanned")
+        s.add(v); s.flush()
+        s.add(Subtitle(video_id=v.id, language="zh", path=old_root + "\\a.zh.srt"))
+        s.commit()
+        lib_id = lib.id
+
+    resp = client.patch(f"/api/libraries/{lib_id}", json={"root_path": new_root})
+    assert resp.status_code == 200
+    with ctx.SessionLocal() as s:
+        v = s.execute(__import__("sqlalchemy").select(Video)).scalar_one()
+        sub = s.execute(__import__("sqlalchemy").select(Subtitle)).scalar_one()
+        assert v.path == new_root + "\\a.mkv"
+        assert sub.path == new_root + "\\a.zh.srt"
+    ctx.close()

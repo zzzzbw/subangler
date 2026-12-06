@@ -309,3 +309,84 @@ def test_guard_full_mode_skips_empty(scan_ctx, monkeypatch):
     assert result["mode"] == "full"
 
 
+
+
+def _mock_scan_with_hash(scan_ctx, monkeypatch, hash_map):
+    """hash_map: path -> opensubtitles hash。"""
+    def fake(root, paths):
+        infos = []
+        for path in paths:
+            infos.append({
+                "path": path, "name": _os.path.basename(path), "title": "T", "year": 2020,
+                "season": None, "episode": None,
+                "hashes": {"opensubtitles": hash_map.get(path, "")},
+                "frame_rate": None, "subtitle_languages": [], "duration": 600,
+            })
+        return infos
+    factory = MagicMock()
+    factory.return_value.scan_videos.side_effect = fake
+    monkeypatch.setattr(scan_ctx, "orchestrator", factory)
+    return factory
+
+
+def test_missing_marks_row_not_delete(scan_ctx, monkeypatch):
+    p = _touch_video(scan_ctx, "a.mkv")
+    _touch_video(scan_ctx, "keep.mkv")
+    _mock_scan(scan_ctx, monkeypatch)
+    _run_scan_library(scan_ctx, scan_ctx.lib_id)
+    with scan_ctx.SessionLocal() as s:
+        vid = s.execute(_select(_Video).where(_Video.path == p)).scalar_one()
+        s.add(_Subtitle(video_id=vid.id, language="zh", path=p + ".srt"))
+        s.commit()
+    _os.unlink(p)
+    _mock_scan(scan_ctx, monkeypatch)
+    result = _run_scan_library(scan_ctx, scan_ctx.lib_id)
+    assert result["missing"] == 1
+    with scan_ctx.SessionLocal() as s:
+        v = s.execute(_select(_Video).where(_Video.path == p)).scalar_one()
+        assert v.status == "missing"
+        assert s.execute(_select(_Subtitle)).scalar_one() is not None  # 字幕记录保留
+
+
+def test_missing_twice_not_recounted(scan_ctx, monkeypatch):
+    p = _touch_video(scan_ctx, "a.mkv")
+    _touch_video(scan_ctx, "keep.mkv")
+    _mock_scan(scan_ctx, monkeypatch)
+    _run_scan_library(scan_ctx, scan_ctx.lib_id)
+    _os.unlink(p)
+    _mock_scan(scan_ctx, monkeypatch)
+    first = _run_scan_library(scan_ctx, scan_ctx.lib_id)
+    assert first["missing"] == 1
+    _mock_scan(scan_ctx, monkeypatch)
+    second = _run_scan_library(scan_ctx, scan_ctx.lib_id)
+    assert second["missing"] == 0  # 已是 missing 不再计数
+
+
+def test_move_reuses_row(scan_ctx, monkeypatch):
+    old = _touch_video(scan_ctx, "old.mkv")
+    _touch_video(scan_ctx, "keep.mkv")
+    _mock_scan_with_hash(scan_ctx, monkeypatch, {old: "hash1"})
+    _run_scan_library(scan_ctx, scan_ctx.lib_id)
+    with scan_ctx.SessionLocal() as s:
+        vid = s.execute(_select(_Video).where(_Video.path == old)).scalar_one()
+        old_id = vid.id
+        s.add(_Subtitle(video_id=vid.id, language="zh", path=old + ".zh.srt"))
+        s.commit()
+    _os.unlink(old)
+    new = _touch_video(scan_ctx, "new.mkv")
+    size = _os.stat(new).st_size
+    # 直接改库：旧行 size / hash 与新文件一致（模拟同内容改名）
+    with scan_ctx.SessionLocal() as s:
+        v = s.get(_Video, old_id)
+        v.file_size = size
+        v.video_hash = "hash1"
+        s.commit()
+    _mock_scan_with_hash(scan_ctx, monkeypatch, {new: "hash1"})
+    result = _run_scan_library(scan_ctx, scan_ctx.lib_id)
+    assert result["moved"] == 1 and result["added"] == 0
+    with scan_ctx.SessionLocal() as s:
+        moved_row = s.get(_Video, old_id)
+        assert moved_row.path == new
+        assert s.execute(_select(_Video).where(_Video.path == old)).scalar_one_or_none() is None
+
+

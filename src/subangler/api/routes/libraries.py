@@ -154,8 +154,22 @@ def update_library(library_id: int, payload: LibraryUpdate, ctx: TaskContext = D
                 raise HTTPException(status_code=409, detail="媒体库路径已存在")
         if "exclude_patterns" in data:
             data["exclude_patterns"] = json.dumps(data["exclude_patterns"] or [], ensure_ascii=False)
+        old_root = lib.root_path
         for key, value in data.items():
             setattr(lib, key, value)
+        # 根路径变更时级联更新该库视频与字幕的路径前缀（同一事务）。
+        new_root = data.get("root_path")
+        if new_root and old_root != new_root:
+            def rebase(path: str) -> str:
+                if path == old_root:
+                    return new_root
+                prefix = old_root.rstrip(os.sep) + os.sep
+                return new_root.rstrip(os.sep) + os.sep + path[len(prefix):] if path.startswith(prefix) else path
+
+            for video in session.execute(select(Video).where(Video.library_id == library_id)).scalars():
+                video.path = rebase(video.path)
+                for subtitle in session.execute(select(Subtitle).where(Subtitle.video_id == video.id)).scalars():
+                    subtitle.path = rebase(subtitle.path)
         session.commit()
         session.refresh(lib)
         return _library_item(lib)
