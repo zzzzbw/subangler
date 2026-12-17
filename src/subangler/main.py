@@ -21,6 +21,7 @@ from .api.routes import auth as auth_routes
 from .api.routes import candidates as candidates_routes
 from .api.routes import config as config_routes
 from .api.routes import csf_compat as csf_compat_routes
+from .api.routes.csf_compat import requests_router as csf_requests_routes
 from .api.routes import health as health_routes
 from .api.routes import jobs as jobs_routes
 from .api.routes import libraries as libraries_routes
@@ -88,6 +89,7 @@ async def auth_gate(request: Request, call_next):  # type: ignore[no-untyped-def
 
 app.include_router(health_routes.router)
 app.include_router(csf_compat_routes.router)
+app.include_router(csf_requests_routes)
 app.include_router(auth_routes.router)
 app.include_router(config_routes.router)
 app.include_router(libraries_routes.router)

@@ -33,11 +33,11 @@ import os
 from unittest.mock import MagicMock
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from subangler.api.routes.csf_compat import apply_path_map, normalize_path
 from subangler.config import ConfigStore, get_config_store
-from subangler.core.models import Job, MediaLibrary, Subtitle, Video
+from subangler.core.models import BridgeRequest, Job, MediaLibrary, Subtitle, Video
 from subangler.core.subliminal_adapter import REFINE_VERSION, is_path_included
 from subangler.worker import tasks as tasks_module
 from subangler.worker.tasks import (
@@ -703,3 +703,117 @@ def test_ingest_new_video_stores_native_path(bridge_ctx, monkeypatch):
     assert video.path == os.path.normpath(path)
     # 与 walk_once 原生格式一致：用同一断言口径验证可命中
     assert os.path.normpath(video.path) == os.path.normpath(path)
+
+
+# ---------- M2：bridge_request 请求日志与设置页接口 ----------
+
+def _requests(client):
+    with client.app.state.ctx.SessionLocal() as s:
+        return list(s.execute(select(BridgeRequest).order_by(BridgeRequest.id)).scalars().all())
+
+
+def _login(client):
+    client.post("/api/auth/login", json={"username": "admin", "password": "test-password-123"})
+
+
+def test_m2_unauthorized_request_is_recorded(client):
+    """M2：401 鉴权失败也落库，result=unauthorized。"""
+    store = get_config_store()
+    store.set("compat.csuf_enabled", False)
+    store.set("compat.csuf_api_key", KEY)
+    r = client.post("/api/v1/add-job", json={"physical_video_file_full_path": "/x/a.mkv"},
+                    headers=_auth(client))
+    assert r.status_code == 401
+    rows = _requests(client)
+    assert len(rows) == 1 and rows[0].result == "unauthorized"
+    assert rows[0].message == "unauthorized"
+
+
+def test_m2_bad_request_and_not_found_recorded(client, tmp_path):
+    """M2：400 空路径、200 not_found 均落库，路径字段正确。"""
+    _enable_bridge()
+    r = client.post("/api/v1/add-job", json={"physical_video_file_full_path": ""},
+                    headers=_auth(client))
+    assert r.status_code == 400
+    r2 = client.post("/api/v1/add-job",
+                     json={"physical_video_file_full_path": "/media/movie/no.mkv"},
+                     headers=_auth(client))
+    assert r2.status_code == 200 and "not found" in r2.json()["message"]
+    rows = _requests(client)
+    assert [x.result for x in rows] == ["bad_request", "not_found"]
+    assert rows[1].raw_path == "/media/movie/no.mkv"
+    assert rows[1].resolved_path == "/media/movie/no.mkv"
+    assert "未配置路径映射" in (rows[1].message or "") or rows[1].message == "physical video file not found"
+
+
+def test_m2_path_map_recorded_in_resolved_path(client, tmp_path):
+    """M2：映射生效时 resolved_path 记录映射后路径，raw_path 保留原始。"""
+    store = _enable_bridge()
+    root, _ = _make_library(client, tmp_path)
+    store.set("compat.csuf_path_map", [{"from": "/media/movie", "to": str(root).replace("\\", "/")}])
+    f = root / "a.mkv"; f.write_bytes(b"x")
+    client.post("/api/v1/add-job",
+                json={"physical_video_file_full_path": "/media/movie/a.mkv"},
+                headers=_auth(client))
+    rows = _requests(client)
+    assert rows[0].raw_path == "/media/movie/a.mkv"
+    assert rows[0].resolved_path == str(root).replace("\\", "/") + "/a.mkv"
+    assert rows[0].result == "queued"
+    assert rows[0].job_id is not None
+
+
+def test_m2_duplicate_records_deduplicated_with_job_id(client, tmp_path):
+    """M2：重复推送落库 result=deduplicated，关联已有 job_id。"""
+    _enable_bridge()
+    root, _ = _make_library(client, tmp_path)
+    f = root / "a.mkv"; f.write_bytes(b"x")
+    body = {"physical_video_file_full_path": str(f)}
+    client.post("/api/v1/add-job", json=body, headers=_auth(client))
+    client.post("/api/v1/add-job", json=body, headers=_auth(client))
+    rows = _requests(client)
+    assert [x.result for x in rows] == ["queued", "deduplicated"]
+    assert rows[1].job_id == rows[0].job_id
+
+
+def test_m2_requests_endpoint_requires_session(client):
+    """M2：设置页接口无会话 401，登录后 200。"""
+    _requests(client)  # 确认表可用
+    assert client.get("/api/compat/requests").status_code == 401
+    _login(client)
+    r = client.get("/api/compat/requests")
+    assert r.status_code == 200
+    assert r.json()["items"] == []
+
+
+def test_m2_requests_endpoint_returns_latest_first(client, tmp_path):
+    """M2：GET 返回最近 20 条，倒序，时间带 Z，字段完整。"""
+    _enable_bridge()
+    root, _ = _make_library(client, tmp_path)
+    f = root / "a.mkv"; f.write_bytes(b"x")
+    for i in range(3):
+        client.post("/api/v1/add-job",
+                    json={"physical_video_file_full_path": str(f), "video_type": i},
+                    headers=_auth(client))
+    _login(client)
+    data = client.get("/api/compat/requests?limit=2").json()["items"]
+    assert len(data) == 2
+    assert data[0]["result"] == "deduplicated"  # 最近一条是重复
+    assert data[0]["created_at"].endswith("Z")
+    assert data[0]["job_id"] is not None
+    assert "raw_path" in data[0] and "resolved_path" in data[0]
+
+
+def test_m2_keeps_only_last_200_requests(client):
+    """M2：插入超过 200 条后仅保留最近 200 条。"""
+    _enable_bridge()
+    with client.app.state.ctx.SessionLocal() as s:
+        for i in range(205):
+            s.add(BridgeRequest(raw_path=f"/x/{i}.mkv", resolved_path=f"/x/{i}.mkv",
+                                result="not_found", message="physical video file not found"))
+        s.commit()
+    # 再触发一次 add-job 走裁剪逻辑
+    client.post("/api/v1/add-job", json={"physical_video_file_full_path": "/x/no.mkv"},
+                headers=_auth(client))
+    rows = _requests(client)
+    assert len(rows) == 200
+    assert rows[0].raw_path != "/x/0.mkv"  # 最旧的已被裁掉

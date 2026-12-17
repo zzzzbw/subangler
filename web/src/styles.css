@@ -476,3 +476,36 @@ textarea.config-input { font-family: ui-monospace, "SF Mono", Menlo, Consolas, m
 .compat-note { font-size: 12px; color: var(--muted); }
 .compat-steps { margin: 0; padding-left: 20px; font-size: 12px; color: var(--text-2); line-height: 1.8; }
 .compat-steps code, .compat-guide code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: var(--text); word-break: break-all; }
+
+/* 路径映射专用编辑器 */
+.pathmap-wrap { container-type: inline-size; min-width: 0; }
+.pathmap { display: flex; flex-direction: column; gap: 8px; }
+.pathmap-head { display: grid; grid-template-columns: 1fr 20px 1fr 34px; gap: 8px; font-size: 11px; color: var(--muted); }
+.pathmap-head span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pathmap-rows { display: flex; flex-direction: column; gap: 6px; }
+.pathmap-row { display: grid; grid-template-columns: 1fr 20px 1fr 34px; gap: 8px; align-items: center; }
+.pathmap-row .config-input { width: 100%; min-width: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+.pathmap-arrow { text-align: center; color: var(--muted); font-size: 14px; }
+.pathmap-del { padding: 0; width: 34px; }
+.pathmap-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.pathmap-json-btn { border-style: dashed; border-color: var(--primary); color: var(--primary); }
+.pathmap-json-btn:hover:not(:disabled) { background: var(--primary-soft); }
+/* 返回表格按钮同款强调，避免高级视图里又变回 ghost 不明显 */
+.pathmap-json-back { border-style: dashed; border-color: var(--primary); color: var(--primary); }
+.pathmap-json-back:hover:not(:disabled) { background: var(--primary-soft); }
+/* 栏位过窄时表头隐藏、两输入上下堆叠，避免路径文字被挤成竖排。 */
+@container (max-width: 560px) {
+  .pathmap-head { display: none; }
+  .pathmap-row { grid-template-columns: 1fr 34px; }
+  .pathmap-row .config-input:first-child { grid-column: 1 / 2; }
+  .pathmap-arrow { display: none; }
+  .pathmap-row .config-input:nth-of-type(2) { grid-column: 1 / 2; }
+  .pathmap-del { grid-column: 2 / 3; grid-row: 1 / 3; height: 100%; }
+}
+
+/* 最近对接请求列表（M2） */
+.compat-requests { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--border); padding-top: 12px; }
+.compat-req-list { display: flex; flex-direction: column; gap: 6px; max-height: 260px; overflow-y: auto; }
+.compat-req { display: flex; flex-direction: column; gap: 3px; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-2, transparent); }
+.compat-req-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.compat-req-path { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: var(--text-2); word-break: break-all; }

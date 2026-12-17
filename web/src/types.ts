@@ -24,6 +24,18 @@ export interface ConfigAuditItem {
   changed_at: string
 }
 
+export interface BridgeRequestItem {
+  id: number
+  created_at: string | null
+  raw_path: string
+  resolved_path: string
+  video_type: number | null
+  is_bluray: boolean
+  result: string
+  message: string | null
+  job_id: number | null
+}
+
 export interface ScanSummary {
   mode: string
   duration_s: number

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { api } from '../api'
-import type { ConfigItem, ConfigAuditItem, HealthReport, ProviderItem } from '../types'
-import { Badge, Card, CheckList, Empty, ErrorBox, PageHead, Spinner, parseApiTime, type ToastPush } from '../components/ui'
+import type { BridgeRequestItem, ConfigItem, ConfigAuditItem, HealthReport, ProviderItem } from '../types'
+import { Badge, Card, CheckList, Empty, ErrorBox, PageHead, Spinner, parseApiTime, timeAgo, type ToastPush } from '../components/ui'
 import { useRevealSecret } from '../hooks/useRevealSecret'
 
 type Group = { key: string; label: string; icon: string; match: (k: string) => boolean }
@@ -14,6 +14,12 @@ const GROUPS: Group[] = [
   { key: 'security', label: '安全', icon: '🛡', match: (k) => k.startsWith('security.') },
   { key: 'compat', label: '外部对接', icon: '🔌', match: (k) => k.startsWith('compat.') },
 ]
+
+const RESULT_LABELS: Record<string, string> = {
+  queued: '已入队', deduplicated: '重复推送', not_found: '文件不存在',
+  not_in_library: '不在媒体库', excluded: '被规则排除', bluray: '蓝光暂不支持',
+  bad_request: '请求无效', unauthorized: '鉴权失败', internal_error: '服务错误',
+}
 
 export default function Settings({ push }: { push: ToastPush }) {
   const [items, setItems] = useState<ConfigItem[] | null>(null)
@@ -217,6 +223,19 @@ function CompatGuide({ draft, setField, push }: {
   const keyVal = String(draft['compat.csuf_api_key'] ?? '')
   const hasKey = keyVal.trim().length > 0
   const addr = window.location.origin
+  const [requests, setRequests] = useState<BridgeRequestItem[] | null>(null)
+  const [reqError, setReqError] = useState('')
+
+  const loadRequests = useCallback(() => {
+    api.get<{ items: BridgeRequestItem[] }>('/api/compat/requests?limit=20')
+      .then((r) => { setRequests(r.items); setReqError('') })
+      .catch((e) => { setReqError(String(e?.message || e)) })
+  }, [])
+  useEffect(() => {
+    loadRequests()
+    const timer = window.setInterval(loadRequests, 15000)
+    return () => window.clearInterval(timer)
+  }, [loadRequests])
 
   function generateKey() {
     try {
@@ -238,7 +257,7 @@ function CompatGuide({ draft, setField, push }: {
   }
 
   return (
-    <Card title="对接说明" subtitle="ChineseSubFinder 兼容接口 · 仅 POST /api/v1/add-job">
+    <Card title="对接说明" subtitle="ChineseSubFinder 兼容接口">
       <div className="compat-guide">
         <div className="row-gap">
           <Badge tone={enabled && hasKey ? 'ok' : 'warn'}>{enabled && hasKey ? '已启用' : '未启用'}</Badge>
@@ -260,10 +279,34 @@ function CompatGuide({ draft, setField, push }: {
           <li>若 NAS-TOOLS 与 sub-angler 容器内路径一致，「本地路径 / 远程路径」留空即可；不一致时在 NAS-TOOLS 填本地→远程路径，或在下方路径映射里填 <code>{'[{"from":"NAS-TOOLS 看到的路径前缀","to":"sub-angler 看到的路径前缀"}]'}</code>。</li>
           <li>在 NAS-TOOLS 触发一次整理以验证（日志应出现「ChineseSubFinder任务添加成功」）。</li>
         </ol>
-        <p className="hint-block">
-          映射按最长前缀匹配、只在路径边界生效（<code>/media/tv</code> 不会命中 <code>/media/tvshows</code>）。
-          蓝光原盘（<code>is_bluray=true</code> 的伪 <code>.mp4</code>）暂不支持；本接口只接收推送，不提供任务状态查询。
-        </p>
+        <div className="compat-requests">
+          <div className="compat-row">
+            <span className="compat-label">最近对接请求</span>
+            <button className="btn btn-sm" onClick={loadRequests}>刷新</button>
+            {reqError && <span className="compat-note">加载失败：{reqError}</span>}
+          </div>
+          {!requests ? <Spinner /> : requests.length === 0 ? (
+            <Empty text="暂无 NAS-TOOLS 推送记录" />
+          ) : (
+            <div className="compat-req-list">
+              {requests.map((r) => (
+                <div className="compat-req" key={r.id}>
+                  <div className="compat-req-head">
+                    <Badge tone={r.result === 'queued' ? 'ok' : r.result === 'deduplicated' ? 'default' : 'warn'}>
+                      {RESULT_LABELS[r.result] ?? r.result}
+                    </Badge>
+                    <span className="compat-note">{timeAgo(r.created_at)}{r.job_id != null ? ` · 任务 #${r.job_id}` : ''}</span>
+                  </div>
+                  <div className="compat-req-path" title={r.raw_path}>原始：{r.raw_path || '—'}</div>
+                  {r.resolved_path && r.resolved_path !== r.raw_path && (
+                    <div className="compat-req-path" title={r.resolved_path}>映射：{r.resolved_path}</div>
+                  )}
+                  {r.message && r.result !== 'queued' && <div className="compat-note">{r.message}</div>}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
     </Card>
   )
@@ -290,6 +333,8 @@ function ConfigField({ item, value, revealed, revealedValue, onReveal, onChange,
     )
   } else if (item.value_type === 'int') {
     control = <input className="config-input" type="number" value={Number(value ?? 0)} onChange={(e) => onChange(Number(e.target.value))} />
+  } else if (item.key === 'compat.csuf_path_map') {
+    control = <PathMapEditor value={value} onChange={onChange} />
   } else if (item.value_type === 'json') {
     control = <JsonConfigField value={value} onChange={onChange} />
   } else if (item.sensitive) {
@@ -360,6 +405,112 @@ function formatAuditValue(v: unknown): string {
   }
   const s = String(v)
   return s.length > 60 ? s.slice(0, 57) + '…' : s
+}
+
+// 路径映射专用编辑器：逐行填「from → to」，避免手改 JSON 出错；保留高级 JSON 视图兜底。
+type PathRule = { from: string; to: string }
+
+function toPathRules(value: unknown): PathRule[] {
+  if (!Array.isArray(value)) return []
+  return value
+    .filter((r): r is Record<string, unknown> => !!r && typeof r === 'object')
+    .map((r) => ({
+      from: typeof r.from === 'string' ? r.from : '',
+      to: typeof r.to === 'string' ? r.to : '',
+    }))
+}
+
+// 路径规范化：反斜杠转正斜杠、折叠多余斜杠，但保留 UNC 开头的 //。
+function normPath(raw: string): string {
+  const s = raw.replace(/\\/g, '/')
+  const unc = s.startsWith('//')
+  const folded = s.replace(/\/{2,}/g, '/').trim()
+  return unc ? '/' + folded : folded
+}
+
+// 与 commit 落库口径一致：只保留两端都填了的行。用于判断外部值是否真变了。
+function cleanedRules(rows: PathRule[]): PathRule[] {
+  return rows
+    .map((r) => ({ from: normPath(r.from), to: normPath(r.to) }))
+    .filter((r) => r.from && r.to)
+}
+
+function PathMapEditor({ value, onChange }: { value: unknown; onChange: (v: unknown) => void }) {
+  const [rows, setRows] = useState<PathRule[]>(() => {
+    const rules = toPathRules(value)
+    return rules.length ? rules : [{ from: '', to: '' }]
+  })
+  const [advanced, setAdvanced] = useState(false)
+
+  // 外部值变化（加载配置 / 重置）时同步回行模型。关键：拿当前行的「落库口径」对比，
+  // 若一致说明这次外部变化正是自己 commit 触发的，跳过重置，否则用户正在填的行会被抹掉。
+  const serialized = useMemo(() => JSON.stringify(toPathRules(value)), [value])
+  useEffect(() => {
+    if (JSON.stringify(cleanedRules(rows)) === serialized) return
+    const rules = toPathRules(value)
+    setRows(rules.length ? rules : [{ from: '', to: '' }])
+    // rows 故意不入依赖，避免打字时反复重置；变化时读到的 rows 已是最新渲染值。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [serialized])
+
+  function commit(next: PathRule[]) {
+    // 行模型即时规范化显示（反斜杠→正斜杠、折叠多余斜杠），落库时再过滤空行。
+    const normalized = next.map((r) => ({ from: normPath(r.from), to: normPath(r.to) }))
+    setRows(normalized)
+    onChange(cleanedRules(normalized))
+  }
+
+  function setCell(index: number, key: keyof PathRule, text: string) {
+    commit(rows.map((r, i) => (i === index ? { ...r, [key]: text } : r)))
+  }
+
+  const seen = new Set<string>()
+  const duplicateIndexes = new Set<number>()
+  rows.forEach((r, i) => {
+    const f = normPath(r.from).replace(/\/+$/, '')
+    if (!f) return
+    if (seen.has(f)) duplicateIndexes.add(i)
+    seen.add(f)
+  })
+
+  return (
+    <div className="pathmap-wrap">
+    <div className="pathmap">
+      {advanced ? (
+        <>
+          <JsonConfigField value={value} onChange={onChange} />
+          <button className="btn btn-sm pathmap-json-back" onClick={() => setAdvanced(false)}>完成 JSON 编辑，返回表格</button>
+        </>
+      ) : (
+        <>
+          <div className="pathmap-head"><span>NAS-TOOLS 看到的路径前缀</span><span>本机路径前缀</span><span /></div>
+          <div className="pathmap-rows">
+            {rows.map((r, i) => (
+              <div className="pathmap-row" key={i}>
+                <input className={`config-input ${duplicateIndexes.has(i) ? 'invalid' : ''}`}
+                  value={r.from} spellCheck={false} placeholder="如 /media/tv"
+                  aria-label={`第 ${i + 1} 条来源前缀`}
+                  onChange={(e) => setCell(i, 'from', e.target.value)} />
+                <span className="pathmap-arrow">→</span>
+                <input className="config-input" value={r.to} spellCheck={false} placeholder="如 Y:/tv"
+                  aria-label={`第 ${i + 1} 条本机前缀`}
+                  onChange={(e) => setCell(i, 'to', e.target.value)} />
+                <button className="btn btn-sm btn-ghost pathmap-del" title="删除这一条"
+                  aria-label={`删除第 ${i + 1} 条`}
+                  onClick={() => commit(rows.filter((_, j) => j !== i))}>✕</button>
+              </div>
+            ))}
+          </div>
+          {duplicateIndexes.size > 0 && <div className="field-error">来源前缀重复，只有最长的一条会生效，请检查标红的输入。</div>}
+          <div className="pathmap-actions">
+            <button className="btn btn-sm" onClick={() => commit([...rows, { from: '', to: '' }])}>+ 添加一条映射</button>
+            <button className="btn btn-sm pathmap-json-btn" onClick={() => setAdvanced(true)} title="切换到 JSON 文本编辑，方便批量粘贴">{'{ }'} 直接编辑 JSON</button>
+          </div>
+        </>
+      )}
+    </div>
+    </div>
+  )
 }
 
 // JSON 配置字段：解析失败给出明确提示；对 Windows 路径反斜杠做容错。

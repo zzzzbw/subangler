@@ -156,6 +156,22 @@ class CandidateRow(Base):
     created_at = Column(DateTime, nullable=False, server_default=func.now())
 
 
+class BridgeRequest(Base):
+    """NAS-TOOLS 兼容接口的每次 add-job 请求（含被拒的），供设置页展示排障。"""
+
+    __tablename__ = "bridge_request"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    created_at = Column(DateTime, nullable=False, server_default=func.now())
+    raw_path = Column(String(1024), nullable=False, default="")
+    resolved_path = Column(String(1024), nullable=False, default="")
+    video_type = Column(Integer, nullable=True)
+    is_bluray = Column(Boolean, nullable=False, default=False)
+    result = Column(String(32), nullable=False)  # queued | deduplicated | not_found | not_in_library | excluded | bad_request | unauthorized | bluray
+    message = Column(Text, nullable=True)
+    job_id = Column(Integer, ForeignKey("job.id"), nullable=True)
+
+
 def ensure_schema(engine) -> None:
     """在 create_all 之后补齐新增列，保证已有数据库升级不丢数据。
 

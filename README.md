@@ -36,7 +36,7 @@
 
 原生 Subliminal 插件（addic7ed / gestdown / podnapisi 等）自动发现并列在看板。凭证 Fernet 加密存储，API 只返回掩码。
 
-**NAS-TOOLS 2.9.1 兼容**：设置 → 外部对接 开启开关并生成 API Key 后，NAS-TOOLS 字幕插件选「ChineseSubFinder」并填入服务地址 `http://<NAS-IP>:8765` 与该 Key，整理完成的视频会自动推送给 sub-angler 下载中文字幕（查库 → 缺失则单文件扫描新增 → 拉取字幕，三层去重避免重复消耗配额）。设计细节见 `docs/NAS-TOOLS对接调研与需求设计.md`。
+**NAS-TOOLS 2.9.1 兼容**：设置 → 外部对接 开启开关并生成 API Key 后，NAS-TOOLS 字幕插件选「ChineseSubFinder」并填入服务地址 `http://<NAS-IP>:8765` 与该 Key，整理完成的视频会自动推送给 sub-angler 下载中文字幕（查库 → 缺失则单文件扫描新增 → 拉取字幕，三层去重避免重复消耗配额）。设置页「外部对接」卡片底部显示「最近对接请求」（含被拒原因与映射后路径），便于排查路径配错。设计细节见 `docs/NAS-TOOLS对接调研与需求设计.md`。
 
 ## 代码地图
 
@@ -47,7 +47,7 @@
 | `src/subangler/auth.py` / `doctor.py` / `cli.py` | 鉴权；自检与 Provider 探测；`serve` / `doctor` 命令 |
 | `src/subangler/core/` | `models.py` 表结构；`orchestrator.py` 下载编排；`provider_base.py` Provider 抽象与评分器；`quota.py` 记账/滑动窗口限速/配额等待/熔断；`subliminal_adapter.py` **唯一** Subliminal 调用点 |
 | `src/subangler/providers/custom/` | `factory.py` + `assrt.py` / `subdl.py` / `zimuku.py` |
-| `src/subangler/api/routes/` | `auth` `config` `libraries` `videos` `jobs` `candidates` `providers` `health` `csf_compat`（NAS-TOOLS 兼容接口 `POST /api/v1/add-job`） |
+| `src/subangler/api/routes/` | `auth` `config` `libraries` `videos` `jobs` `candidates` `providers` `health` `csf_compat`（NAS-TOOLS 兼容接口 `POST /api/v1/add-job` 与设置页 `GET /api/compat/requests`） |
 | `src/subangler/worker/` | `tasks.py` 扫描/下载任务实现；`runner.py` 消费任务；`scheduler.py` 定时扫描 |
 | `web/src/` | `api.ts` 请求与 SSE；`components/ui.tsx` 通用组件与工具；`components/FolderPicker.tsx`；`pages/*.tsx` 七页 + 登录；`styles.css` |
 | `tests/` | pytest（离线）；`fixtures/` 各站响应快照 |

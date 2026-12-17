@@ -7,6 +7,7 @@ P2 去重与清理（T16–T23）、P3 文档同步。
 ## Unreleased（NAS-TOOLS 对接）
 
 - 新增 NAS-TOOLS 2.9.1（ChineseSubFinder 兼容接口）对接：`POST /api/v1/add-job`（Bearer Key，独立于会话 Cookie；业务失败也返回 200 + JSON message），路径规范化 + `path_map` 最长前缀映射 + 最长库根匹配 + 库规则排除判定；新任务类型 `csf_add_job`（查库 → 缺失则单文件扫描新增 `ingest_single_video` → 已有中文字幕/已有下载任务则跳过 → 复用同一 job_id 下载）；三层去重避免重复消耗配额；设置页「外部对接」分组 + 对接说明卡片 + 3 个 `compat.*` 配置项；任务中心新增类型与 step 文案。M1 范围：其余 CSF 接口 404/405、蓝光原盘直接拒绝、被拒请求只写应用日志（`bridge_request` 表/最近对接请求/按 IP 限速/任务优先级属 M2/M3 不做）。测试 339 → 366。
+- **M2 可观测性**：新增 `bridge_request` 表，记录**所有** add-job 请求（含被拒的）——时间、原始/映射后路径、结果、message、关联任务；仅保留最近 200 条。设置页「外部对接」新增「最近对接请求」列表（最近 20 条，15 秒自动刷新 + 手动刷新，中文结果标签），后端 `GET /api/compat/requests`（会话 Cookie 鉴权，区别于 Bearer 的 add-job）。修复路径分隔符导致的重复入库（桥接路径入库前统一 `os.path.normpath`）。测试 366 → 375。
 
 ## Unreleased（配额等待重试）
 
