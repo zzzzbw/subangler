@@ -13,7 +13,7 @@ from typing import Any
 from sqlalchemy import select
 
 from ..config import ConfigStore
-from .tasks import TaskContext, run_download_batch, run_scan_library, set_job_state
+from .tasks import TaskContext, run_csf_add_job, run_download_batch, run_scan_library, set_job_state
 
 logger = logging.getLogger(__name__)
 
@@ -116,6 +116,8 @@ class WorkerRunner:
                     job_id,
                     progress,
                 )
+            elif job_type == "csf_add_job":
+                run_csf_add_job(self.ctx, payload, job_id, progress)
             else:
                 set_job_state(self.ctx, job_id, "FAILED", error_code="UNKNOWN_JOB_TYPE",
                               error_message=f"未知任务类型: {job_type}")

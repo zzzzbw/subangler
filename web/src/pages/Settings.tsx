@@ -12,6 +12,7 @@ const GROUPS: Group[] = [
   { key: 'output', label: '落盘', icon: '▣', match: (k) => k.startsWith('output.') },
   { key: 'library', label: '媒体库', icon: '▤', match: (k) => k.startsWith('library.') },
   { key: 'security', label: '安全', icon: '🛡', match: (k) => k.startsWith('security.') },
+  { key: 'compat', label: '外部对接', icon: '🔌', match: (k) => k.startsWith('compat.') },
 ]
 
 export default function Settings({ push }: { push: ToastPush }) {
@@ -166,6 +167,10 @@ export default function Settings({ push }: { push: ToastPush }) {
             )}
           </Card>
 
+          {activeGroup === 'compat' && (
+            <CompatGuide draft={draft} setField={setField} push={push} />
+          )}
+
           <Card title="系统自检" subtitle="依赖、权限、网络与凭证连通性">
             {!health ? <Spinner /> : <CheckList checks={health.checks} showFix />}
           </Card>
@@ -200,6 +205,67 @@ export default function Settings({ push }: { push: ToastPush }) {
         </div>
       </div>
     </div>
+  )
+}
+
+function CompatGuide({ draft, setField, push }: {
+  draft: Record<string, unknown>
+  setField: (key: string, value: unknown) => void
+  push: ToastPush
+}) {
+  const enabled = Boolean(draft['compat.csuf_enabled'])
+  const keyVal = String(draft['compat.csuf_api_key'] ?? '')
+  const hasKey = keyVal.trim().length > 0
+  const addr = window.location.origin
+
+  function generateKey() {
+    try {
+      const bytes = crypto.getRandomValues(new Uint8Array(32))
+      const key = btoa(String.fromCharCode(...bytes))
+        .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+      setField('compat.csuf_api_key', key)
+      push('已生成新的 API Key，点右上角保存后生效')
+    } catch {
+      push('生成失败，请手动填写 Key', 'error')
+    }
+  }
+
+  function copyAddress() {
+    navigator.clipboard.writeText(addr).then(
+      () => push('服务地址已复制'),
+      () => push('复制失败，请手动选择复制', 'error'),
+    )
+  }
+
+  return (
+    <Card title="对接说明" subtitle="ChineseSubFinder 兼容接口 · 仅 POST /api/v1/add-job">
+      <div className="compat-guide">
+        <div className="row-gap">
+          <Badge tone={enabled && hasKey ? 'ok' : 'warn'}>{enabled && hasKey ? '已启用' : '未启用'}</Badge>
+          <span className="compat-note">开关与 API Key 均需配置并保存后生效（改动点右上角保存）</span>
+        </div>
+        <div className="compat-row">
+          <span className="compat-label">服务地址</span>
+          <input className="compat-addr" readOnly value={addr} aria-label="服务地址" />
+          <button className="btn btn-sm" onClick={copyAddress}>复制</button>
+        </div>
+        <div className="compat-row">
+          <span className="compat-label">API Key</span>
+          <button className="btn btn-sm" onClick={generateKey}>随机生成 API Key</button>
+          <span className="compat-note">保存后重新生成会使旧 Key 立即失效；输入框与「显示/隐藏」见上方配置项</span>
+        </div>
+        <ol className="compat-steps">
+          <li>NAS-TOOLS：设置 → 字幕 → 字幕插件选「ChineseSubFinder」。</li>
+          <li>服务器地址填上面的服务地址，Api Key 粘贴上面生成的 Key，保存。</li>
+          <li>若 NAS-TOOLS 与 sub-angler 容器内路径一致，「本地路径 / 远程路径」留空即可；不一致时在 NAS-TOOLS 填本地→远程路径，或在下方路径映射里填 <code>{'[{"from":"NAS-TOOLS 看到的路径前缀","to":"sub-angler 看到的路径前缀"}]'}</code>。</li>
+          <li>在 NAS-TOOLS 触发一次整理以验证（日志应出现「ChineseSubFinder任务添加成功」）。</li>
+        </ol>
+        <p className="hint-block">
+          映射按最长前缀匹配、只在路径边界生效（<code>/media/tv</code> 不会命中 <code>/media/tvshows</code>）。
+          蓝光原盘（<code>is_bluray=true</code> 的伪 <code>.mp4</code>）暂不支持；本接口只接收推送，不提供任务状态查询。
+        </p>
+      </div>
+    </Card>
   )
 }
 
@@ -276,6 +342,9 @@ const AUDIT_KEY_LABELS: Record<string, string> = {
   'security.admin_username': '管理员用户名',
   'security.admin_password': '管理员密码',
   'security.session_hours': '会话时长',
+  'compat.csuf_enabled': '兼容接口开关',
+  'compat.csuf_api_key': '兼容接口 API Key',
+  'compat.csuf_path_map': '兼容接口路径映射',
 }
 
 function configKeyLabel(key: string): string {

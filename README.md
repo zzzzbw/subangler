@@ -14,7 +14,7 @@
 | **任务中心** | 任务列表与详情；SSE 实时进度；决策日志按剧集分组展示（解释为什么没下到） |
 | **候选挑选** | 分页 + 模糊搜索；按评分排序；安装选中候选；上传本地字幕落盘；忽略候选 |
 | **字幕源** | 启停/优先级拖拽/健康熔断/配额；逐源凭证管理（配置、掩码显隐、明文测试）；逐源配额上限（请求/分钟，0 不限速）；连接测试与解除熔断；选片策略 |
-| **设置** | 全部配置项页面化；敏感项加密/掩码/显隐；FlareSolverr 探测；配置导出；审计日志；改密 |
+| **设置** | 全部配置项页面化；敏感项加密/掩码/显隐；FlareSolverr 探测；配置导出；审计日志；改密；「外部对接」分组配置 NAS-TOOLS 2.9.1（ChineseSubFinder 兼容接口） |
 
 **字幕状态**：`外挂已有`（旁有 .srt/.ass 文件）、`内嵌已有`（MediaInfo 探测到字幕轨）、`字幕异常`（自动下载彻底失败）、`已扫描`（未发现字幕）、`文件失联`（增量扫描时文件未出现，保留记录但拒绝下载）。覆盖判定口径：**外挂中文字幕文件或内嵌中文轨任一命中即视为已有中文字幕**（兼容繁体与粤语）。
 
@@ -36,6 +36,8 @@
 
 原生 Subliminal 插件（addic7ed / gestdown / podnapisi 等）自动发现并列在看板。凭证 Fernet 加密存储，API 只返回掩码。
 
+**NAS-TOOLS 2.9.1 兼容**：设置 → 外部对接 开启开关并生成 API Key 后，NAS-TOOLS 字幕插件选「ChineseSubFinder」并填入服务地址 `http://<NAS-IP>:8765` 与该 Key，整理完成的视频会自动推送给 sub-angler 下载中文字幕（查库 → 缺失则单文件扫描新增 → 拉取字幕，三层去重避免重复消耗配额）。设计细节见 `docs/NAS-TOOLS对接调研与需求设计.md`。
+
 ## 代码地图
 
 | 目录 | 内容 |
@@ -45,7 +47,7 @@
 | `src/subangler/auth.py` / `doctor.py` / `cli.py` | 鉴权；自检与 Provider 探测；`serve` / `doctor` 命令 |
 | `src/subangler/core/` | `models.py` 表结构；`orchestrator.py` 下载编排；`provider_base.py` Provider 抽象与评分器；`quota.py` 记账/滑动窗口限速/配额等待/熔断；`subliminal_adapter.py` **唯一** Subliminal 调用点 |
 | `src/subangler/providers/custom/` | `factory.py` + `assrt.py` / `subdl.py` / `zimuku.py` |
-| `src/subangler/api/routes/` | `auth` `config` `libraries` `videos` `jobs` `candidates` `providers` `health` |
+| `src/subangler/api/routes/` | `auth` `config` `libraries` `videos` `jobs` `candidates` `providers` `health` `csf_compat`（NAS-TOOLS 兼容接口 `POST /api/v1/add-job`） |
 | `src/subangler/worker/` | `tasks.py` 扫描/下载任务实现；`runner.py` 消费任务；`scheduler.py` 定时扫描 |
 | `web/src/` | `api.ts` 请求与 SSE；`components/ui.tsx` 通用组件与工具；`components/FolderPicker.tsx`；`pages/*.tsx` 七页 + 登录；`styles.css` |
 | `tests/` | pytest（离线）；`fixtures/` 各站响应快照 |
@@ -96,6 +98,7 @@ set VERIFY_MEDIA_DIR=你的媒体目录 && python scripts/verify_m1.py   # 真�
 ## 文档
 
 - `docs/字幕工具详细设计方案.md`：架构与代码地图 v1.0——协作规则、Provider/配置/决策日志规范、配置项参考、API 清单、未实现项
+- `docs/NAS-TOOLS对接调研与需求设计.md`：NAS-TOOLS 2.9.1 对接设计 v0.3（ChineseSubFinder 兼容接口、路径映射、查库与单文件入库、三层去重、决策记录）
 - `docs/NAS部署指南.md`：Docker Hub 凭证、Actions 构建触发、NAS 拉取部署与常见问题
 - `docs/自定义字幕源优化记录.md`：按源记录的优化变更日志与维护约定
 - `docs/字幕工具调研报告.md`：立项前的技术选型调研（历史归档）

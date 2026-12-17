@@ -620,6 +620,175 @@ def run_scan_library(ctx: TaskContext, library_id: int, job_id: int | None = Non
     return summary
 
 
+def _active_download_contains(ctx: TaskContext, video_id: int) -> bool:
+    """是否存在 PENDING/RUNNING 的 download_batch 任务，其 video_ids 含该视频。"""
+    with ctx.SessionLocal() as session:
+        jobs = session.execute(
+            select(Job).where(Job.type == "download_batch",
+                              Job.state.in_(("PENDING", "RUNNING")))
+        ).scalars().all()
+    for job in jobs:
+        try:
+            payload = json.loads(job.payload_json or "{}")
+        except (ValueError, TypeError):
+            continue
+        ids = (payload.get("video_ids") or []) if isinstance(payload, dict) else []
+        if any(str(x) == str(video_id) for x in ids):
+            return True
+    return False
+
+
+def run_csf_add_job(ctx: TaskContext, payload: dict[str, Any], job_id: int | None = None,
+                    progress: ProgressCB | None = None) -> dict[str, Any]:
+    """NAS-TOOLS 推送的单视频任务：查库 → 缺则单文件扫描新增 → 已有字幕/已在队列则跳过 → 下载。"""
+    path = str(payload.get("path") or "")
+    library_id = int(payload.get("library_id") or 0)
+    _job_log(ctx, job_id, "csf_lookup", f"查库并处理推送：{path}",
+             {"path": path, "library_id": library_id, "source": payload.get("source")})
+    result = ingest_single_video(ctx, library_id, path, job_id=job_id, progress=progress)
+    video_id, status = result["video_id"], result["status"]
+    if status in ("has_subtitle", "embedded_subtitle"):
+        _job_log(ctx, job_id, "csf_skip_existing",
+                 f"已有中文字幕（{status}），跳过下载", {"video_id": video_id, "status": status})
+        set_job_state(ctx, job_id, "SUCCESS", 100)
+        return {"skipped": "existing", "video_id": video_id}
+    if _active_download_contains(ctx, video_id):
+        _job_log(ctx, job_id, "csf_skip_queued",
+                 "已有下载任务在排队或执行，跳过下载", {"video_id": video_id})
+        set_job_state(ctx, job_id, "SUCCESS", 100)
+        return {"skipped": "queued", "video_id": video_id}
+    return run_download_batch(ctx, [video_id], ["zh"], job_id=job_id, progress=progress)
+
+
+def ingest_single_video(ctx: TaskContext, library_id: int, path: str,
+                        job_id: int | None = None,
+                        progress: ProgressCB | None = None) -> dict[str, Any]:
+    """单文件按需入库（设计 §5.5）：先查库，指纹一致则复用；否则只解析这一个文件。
+
+    返回 {"video_id": int, "status": str, "parsed": bool}。
+    不写 media_library.last_scan_*、不建自动下载任务。
+    """
+    # 桥接入口传来的路径是 forward-slash 规范形式（接口契约），而常规扫描
+    # walk_once 用系统原生分隔符入库（Windows 为反斜杠）。入库前统一为原生
+    # 格式，否则同一文件会因分隔符不同被当成两条记录重复入库。
+    path = os.path.normpath(path)
+
+    # 事务 1：短事务读库配置与库内快照，立即关闭。
+    with ctx.SessionLocal() as session:
+        lib = session.get(MediaLibrary, library_id)
+        if not lib:
+            raise ScanError("PATH_NOT_IN_LIBRARY", f"媒体库不存在: {library_id}")
+        root = lib.root_path
+        row = session.execute(
+            select(Video.id, Video.mtime_ns, Video.file_size, Video.refine_ver, Video.status)
+            .where(Video.library_id == library_id, Video.path == path)
+        ).first()
+        snap = tuple(row) if row else None
+        skip_existing = bool(ctx.config_store.get("output.skip_existing"))
+
+    # 当前指纹。
+    try:
+        st = os.stat(path)
+    except OSError as exc:
+        raise ScanError("FILE_NOT_FOUND", f"文件不存在或无法读取: {path}") from exc
+    fp = (st.st_mtime_ns, st.st_size)
+
+    # 指纹判定：三项全等才复用（无行 / 任一不等 / 任一为 None → 解析）。
+    need_parse = True
+    if snap is not None:
+        db_mtime, db_size, db_ver = snap[1], snap[2], snap[3]
+        if (db_mtime is not None and db_size is not None and db_ver is not None
+                and (db_mtime, db_size, db_ver) == (fp[0], fp[1], REFINE_VERSION)):
+            need_parse = False
+
+    parsed_info: dict[str, Any] | None = None
+    if need_parse:
+        orch = ctx.orchestrator(progress, job_id=job_id)
+        for attempt in range(2):
+            before = fp
+            infos = orch.scan_videos(root, [path])
+            info = next((i for i in infos if i.get("path") == path), None)
+            if info is None or info.get("parse_error") or not info.get("duration"):
+                reason = info.get("parse_error") if info else "无返回"
+                raise ScanError("PARSE_FAILED", f"解析失败: {reason}")
+            try:
+                st2 = os.stat(path)
+            except OSError as exc:
+                raise ScanError("FILE_NOT_FOUND", f"解析后文件不可读: {path}") from exc
+            if (st2.st_mtime_ns, st2.st_size) == before:
+                parsed_info = info
+                fp = before
+                break
+            if attempt == 0:
+                logger.info("csf ingest: 文件解析期间仍在变化，重试一次: %s", path)
+                fp = (st2.st_mtime_ns, st2.st_size)
+                continue
+            raise ScanError("FILE_UNSTABLE", f"文件在解析期间持续变化: {path}")
+
+    # 事务 2：唯一一个写事务（Video / Subtitle / DecisionLog / 状态推导）。
+    subtitle_changed = False
+    with ctx.SessionLocal() as session:
+        video = session.get(Video, snap[0]) if snap else None
+        if parsed_info is not None:
+            vals = {
+                "title": parsed_info.get("title"), "year": parsed_info.get("year"),
+                "season": parsed_info.get("season"), "episode": parsed_info.get("episode"),
+                "video_hash": (parsed_info.get("hashes") or {}).get("opensubtitles"),
+                "fps": str(parsed_info.get("frame_rate") or "") or None,
+                "embedded_langs": ",".join(parsed_info.get("subtitle_languages") or []) or None,
+                "mtime_ns": fp[0], "file_size": fp[1], "refine_ver": REFINE_VERSION,
+            }
+            if video is None:
+                video = Video(library_id=library_id, path=path, status="scanned", **vals)
+                session.add(video)
+                session.flush()  # 拿 id 供 Subtitle 与 _derive_status 使用
+            else:
+                for key, value in vals.items():
+                    setattr(video, key, value)
+            _scan_log(session, job_id, "bridge_ingest", f"单文件扫描新增：{path}",
+                      {"video": path, "video_id": video.id, "parsed": True,
+                       "status_before": snap[4] if snap else None})
+        else:
+            # need_parse=False 只在有行时成立。
+            _scan_log(session, job_id, "bridge_ingest", f"复用库内元数据（指纹一致）：{path}",
+                      {"video": path, "video_id": video.id, "parsed": False, "status": video.status})
+
+        # 外挂字幕对账（R2 移除 → R1 发现），只针对本视频所在目录。
+        directory = os.path.dirname(path)
+        try:
+            names = set(os.listdir(directory))
+        except OSError:
+            names = None  # 目录读不到：跳过对账，绝不因读错删记录
+        if names is not None:
+            present_files = {
+                os.path.normcase(os.path.normpath(os.path.join(directory, n))) for n in names
+            }
+            for sub in list(session.execute(select(Subtitle).where(Subtitle.video_id == video.id)).scalars()):
+                if os.path.normcase(os.path.normpath(sub.path)) not in present_files:
+                    session.delete(sub)
+                    subtitle_changed = True
+                    _scan_log(session, job_id, "scan_subtitle_removed", f"移除外挂字幕记录：{sub.path}",
+                              {"video": path, "path": sub.path})
+            subs = session.execute(select(Subtitle).where(Subtitle.video_id == video.id)).scalars().all()
+            if not any(_is_target_language(s.language) for s in subs):
+                matches = match_sibling_subtitles(path, names, TARGET_LANGUAGES)
+                if matches:
+                    lang, filename = matches[0]
+                    sub_path = os.path.join(directory, filename)
+                    session.add(Subtitle(video_id=video.id, language="zh", path=sub_path,
+                                         provider=None, hash=None, score=None, is_manual=True))
+                    subtitle_changed = True
+                    _scan_log(session, job_id, "scan_subtitle_found", f"发现外挂字幕：{sub_path}",
+                              {"video": path, "path": sub_path, "language": lang})
+
+        # 状态推导：重新解析 / 从 missing 恢复 / 字幕变化时才推导。
+        if parsed_info is not None or (snap and snap[4] == "missing") or subtitle_changed:
+            video.status = _derive_status(session, video.id, bool(video.embedded_langs), skip_existing)
+        session.commit()
+        result = {"video_id": video.id, "status": video.status, "parsed": parsed_info is not None}
+    return result
+
+
 def run_download_batch(ctx: TaskContext, video_ids: list[int], languages: list[str] | None = None,
                        job_id: int | None = None, progress: ProgressCB | None = None) -> dict[str, Any]:
     with ctx.SessionLocal() as session:

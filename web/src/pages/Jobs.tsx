@@ -156,7 +156,7 @@ export default function Jobs({ push }: { push: ToastPush }) {
                     <span className="job-id">#{j.id}</span>
                     <Badge tone={stateTone(j.state)}>{j.state}</Badge>
                   </div>
-                  <div className="job-item-meta">{j.type === 'download_batch' ? '批量下载' : '扫描媒体库'} · {timeAgo(j.created_at)}</div>
+                  <div className="job-item-meta">{jobTypeLabel(j.type)} · {timeAgo(j.created_at)}</div>
                   <div className="job-progress-track"><div className="job-progress-fill" style={{ width: `${j.progress}%` }} /></div>
                 </button>
               ))}
@@ -459,6 +459,13 @@ function DecisionRows({ rows, minScore }: { rows: AnnotatedDecision[]; minScore:
   )
 }
 
+const JOB_TYPE_LABELS: Record<string, string> = {
+  scan_library: '扫描媒体库', download_batch: '批量下载', csf_add_job: 'NAS-TOOLS 推送',
+}
+function jobTypeLabel(type: string): string {
+  return JOB_TYPE_LABELS[type] || type // 未登记类型显示原文，避免误标成扫描
+}
+
 function downloadLabel(status?: string): string {
   const map: Record<string, string> = {
     downloaded: '已下载', skipped_existing: '已跳过', no_candidate: '无候选',
@@ -495,6 +502,8 @@ function stepLabel(step: string): string {
     quota_wait: '进入配额等待', provider_waiting: '跳过等待中的源',
     quota_resumed: '配额恢复，继续', quota_fallback: '换用其他源',
     quota_unprocessed: '配额未处理', quota_retry_candidates: '复用候选重试',
+    csf_lookup: '查库匹配', bridge_ingest: '单文件扫描新增',
+    csf_skip_existing: '已有中文字幕，跳过', csf_skip_queued: '已有下载任务在队，跳过',
   }
   // 后端新增的 step 未在此登记时显示原文，避免空白。
   return map[step] || step

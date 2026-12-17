@@ -20,6 +20,7 @@ from . import __version__
 from .api.routes import auth as auth_routes
 from .api.routes import candidates as candidates_routes
 from .api.routes import config as config_routes
+from .api.routes import csf_compat as csf_compat_routes
 from .api.routes import health as health_routes
 from .api.routes import jobs as jobs_routes
 from .api.routes import libraries as libraries_routes
@@ -75,7 +76,8 @@ async def auth_gate(request: Request, call_next):  # type: ignore[no-untyped-def
     if path == "/api/health" and request.query_params.get("probe_providers", "").lower() in _PROBE_VALUES:
         # 带探测参数的检查会用库中凭证访问外部字幕站，必须登录
         is_public = False
-    if path.startswith("/api/") and not is_public:
+    # /api/v1/* 是外部协议前缀（ChineseSubFinder 兼容），由路由内 Bearer 鉴权，不走会话 Cookie。
+    if path.startswith("/api/") and not is_public and not path.startswith("/api/v1/"):
         from .auth import get_auth_manager
 
         token = request.cookies.get("subangler_session", "")
@@ -85,6 +87,7 @@ async def auth_gate(request: Request, call_next):  # type: ignore[no-untyped-def
 
 
 app.include_router(health_routes.router)
+app.include_router(csf_compat_routes.router)
 app.include_router(auth_routes.router)
 app.include_router(config_routes.router)
 app.include_router(libraries_routes.router)
@@ -101,6 +104,9 @@ if STATIC_DIR.exists():
 
     @app.get("/{full_path:path}", include_in_schema=False)
     def spa_fallback(full_path: str):
+        # /api/** 未匹配的接口不能被 SPA 首页兜底成 200（如未实现的 /api/v1/job-status）。
+        if full_path.startswith("api/"):
+            return JSONResponse(status_code=404, content={"detail": "not found"})
         index = STATIC_DIR / "index.html"
         if index.exists():
             # 入口页引用带 hash 的资源名，必须每次取最新版，否则浏览器会拿旧 HTML

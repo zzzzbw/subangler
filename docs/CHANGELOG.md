@@ -4,6 +4,10 @@
 任务分组：P0 安全与冒烟（T01–T03）、P1 配置与硬编码（T04–T09）、P1 缺陷修复（T10–T15）、
 P2 去重与清理（T16–T23）、P3 文档同步。
 
+## Unreleased（NAS-TOOLS 对接）
+
+- 新增 NAS-TOOLS 2.9.1（ChineseSubFinder 兼容接口）对接：`POST /api/v1/add-job`（Bearer Key，独立于会话 Cookie；业务失败也返回 200 + JSON message），路径规范化 + `path_map` 最长前缀映射 + 最长库根匹配 + 库规则排除判定；新任务类型 `csf_add_job`（查库 → 缺失则单文件扫描新增 `ingest_single_video` → 已有中文字幕/已有下载任务则跳过 → 复用同一 job_id 下载）；三层去重避免重复消耗配额；设置页「外部对接」分组 + 对接说明卡片 + 3 个 `compat.*` 配置项；任务中心新增类型与 step 文案。M1 范围：其余 CSF 接口 404/405、蓝光原盘直接拒绝、被拒请求只写应用日志（`bridge_request` 表/最近对接请求/按 IP 限速/任务优先级属 M2/M3 不做）。测试 339 → 366。
+
 ## Unreleased（配额等待重试）
 
 - 自建源（ASSRT / SubDL / Zimuku）配额用尽不再等价熔断：本地滑动窗口判定或上游限流信号（`QuotaExceeded`）让源进入 `WAITING`，写 `provider_health.wait_until`，到点自动恢复；配额事件不计失败数，熔断仅处理真实故障。原生源行为不变。

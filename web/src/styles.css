@@ -467,3 +467,12 @@ textarea.config-input { font-family: ui-monospace, "SF Mono", Menlo, Consolas, m
 .folder-arrow { margin-left: auto; color: var(--muted); }
 .folder-current { margin-top: 12px; font-size: 12px; color: var(--muted); }
 .folder-current code { color: var(--text); }
+
+/* 外部对接说明卡片（ChineseSubFinder 兼容接口） */
+.compat-guide { display: flex; flex-direction: column; gap: 12px; }
+.compat-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.compat-label { font-size: 12px; font-weight: 500; color: var(--text-2); min-width: 60px; }
+.compat-addr { flex: 1 1 260px; min-width: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+.compat-note { font-size: 12px; color: var(--muted); }
+.compat-steps { margin: 0; padding-left: 20px; font-size: 12px; color: var(--text-2); line-height: 1.8; }
+.compat-steps code, .compat-guide code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: var(--text); word-break: break-all; }

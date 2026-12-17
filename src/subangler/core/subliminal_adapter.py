@@ -321,6 +321,49 @@ def collect_video_paths(
     return sorted(walk_once(root, scan_depth=scan_depth, exclude_patterns=exclude_patterns).videos)
 
 
+def is_path_included(
+    root: str | Path,
+    path: str | Path,
+    *,
+    scan_depth: int | None = None,
+    exclude_patterns: list[str] | None = None,
+) -> bool:
+    """单个文件是否在媒体库纳入范围内（与 walk_once 规则一致）。
+
+    - 深度：文件相对库根的层数（库根下直接的文件为 1）> scan_depth 即排除；
+    - 目录：任一父级目录名以 "." 开头、或小写等于 "sample" → 排除；
+    - 排除规则：父目录或文件名命中 exclude_patterns（_match_excluded，
+      正/反斜杠两种形式都匹配）→ 排除。
+    """
+    root_norm = os.path.normpath(str(root))
+    path_norm = os.path.normpath(str(path))
+    try:
+        rel = os.path.relpath(path_norm, root_norm).replace("\\", "/")
+    except ValueError:
+        # Windows 不同盘符无法计算相对路径 → 视为不在库根下
+        return False
+    if not rel or rel == "." or rel.startswith(".."):
+        return False
+    parts = [p for p in rel.split("/") if p and p != "."]
+    if not parts:
+        return False
+    max_depth = scan_depth if (scan_depth is not None and scan_depth >= 1) else None
+    if max_depth is not None and len(parts) > max_depth:
+        return False
+
+    patterns = [p for p in (exclude_patterns or []) if str(p).strip()]
+    for i in range(len(parts) - 1):
+        name = parts[i]
+        rel_dir = "/".join(parts[: i + 1])
+        if name.startswith(".") or name.lower() == "sample":
+            return False
+        if _match_excluded(rel_dir, name, patterns):
+            return False
+    if _match_excluded("/".join(parts), parts[-1], patterns):
+        return False
+    return True
+
+
 def apply_cached_metadata(video: Video, cached: dict[str, Any]) -> Video:
     """把库内已解析的元数据写进 subliminal Video，避免下载时再 refine。
 
