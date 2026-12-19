@@ -49,11 +49,11 @@
 | `src/subangler/providers/custom/` | `factory.py` + `assrt.py` / `subdl.py` / `zimuku.py` |
 | `src/subangler/api/routes/` | `auth` `config` `libraries` `videos` `jobs` `candidates` `providers` `health` `csf_compat`（NAS-TOOLS 兼容接口 `POST /api/v1/add-job` 与设置页 `GET /api/compat/requests`） |
 | `src/subangler/worker/` | `tasks.py` 扫描/下载任务实现；`runner.py` 消费任务；`scheduler.py` 定时扫描 |
-| `web/src/` | `api.ts` 请求与 SSE；`components/ui.tsx` 通用组件与工具；`components/FolderPicker.tsx`；`pages/*.tsx` 七页 + 登录；`styles.css` |
+| `web/src/` | `api.ts` 请求与 SSE；`components/ui.tsx` 通用组件与工具；`components/FolderPicker.tsx` / `LibraryFormFields.tsx`；`hooks/`；`pages/*.tsx` 七页 + 登录；`styles.css`；版本号由 `vite.config.ts` 注入 |
 | `tests/` | pytest（离线）；`fixtures/` 各站响应快照 |
-| `scripts/` | `verify_m0.sh` / `verify_m1.py` / `verify_m2.py` / `verify_m3.py` 验收脚本 |
+| `scripts/archive/` | 历史里程碑验收脚本 `verify_m0.sh` / `verify_m1.py` / `verify_m2.py` / `verify_m3.py`（现行回归用 pytest） |
 
-关键约定：新增字幕源需登记的位置、配置项是否真正生效、决策日志 step 词表、视频状态词表，均在 `docs/字幕工具详细设计方案.md`。
+关键约定：新增字幕源需登记的位置、配置项是否真正生效、决策日志 step 词表、视频状态词表，均在 `docs/字幕工具详细设计方案.md`；文档导航与「改 X 去哪」见 `docs/INDEX.md`。
 
 ## 本地开发
 
@@ -85,24 +85,25 @@ docker compose -f docker-compose.nas.yml up -d
 ## 测试与验证
 
 ```bash
-python -m pytest -q                 # 338 个测试，全部离线
-bash scripts/verify_m0.sh           # 编译 + 单测 + doctor + 冒烟
-python scripts/verify_m2.py         # 看板 / 候选 / 人工安装 / 启停（TestClient）
-python scripts/verify_m3.py         # SPA 路由 / 静态资源 / 鉴权门禁（子进程）
-set VERIFY_MEDIA_DIR=你的媒体目录 && python scripts/verify_m1.py   # 真实下载验收；未设置时自动跳过
+python -m pytest -q                 # 全部离线（含版本号/字幕源登记一致性守护）
+cd web && npx tsc --noEmit && npm run build
 ```
 
 - Provider 测试全部使用 `httpx.MockTransport` + `tests/fixtures/` 快照，无需真实网络或凭证。
 - `web/ui_verify.mjs` 为 playwright-core 驱动的本机界面验证脚本（非 CI 一部分）；密码从 `UI_VERIFY_PASSWORD` 环境变量读取，不写入脚本。
+- `scripts/archive/verify_m*.{sh,py}` 为历史里程碑验收脚本（M0–M3 时期），仅作存档，不再作为门禁。
 
 ## 文档
 
-- `docs/字幕工具详细设计方案.md`：架构与代码地图 v1.0——协作规则、Provider/配置/决策日志规范、配置项参考、API 清单、未实现项
-- `docs/NAS-TOOLS对接调研与需求设计.md`：NAS-TOOLS 2.9.1 对接设计 v0.3（ChineseSubFinder 兼容接口、路径映射、查库与单文件入库、三层去重、决策记录）
-- `docs/NAS部署指南.md`：Docker Hub 凭证、Actions 构建触发、NAS 拉取部署与常见问题
+入口：**`docs/INDEX.md`**（活跃文档导航 + 「改 X 去哪」速查 + 归档分类）。
+
+- `docs/字幕工具详细设计方案.md`：架构与代码地图、协作规则、Provider/配置/决策日志规范、配置项参考、API 清单
+- `docs/NAS-TOOLS对接调研与需求设计.md`：NAS-TOOLS 2.9.1 对接设计（ChineseSubFinder 兼容接口、路径映射、查库与单文件入库、三层去重）
+- `docs/NAS部署指南.md`：Docker Hub 凭证、Actions 构建触发、NAS 拉取部署、发版步骤与常见问题
+- `docs/快速启动与验证清单.md`：启动步骤与当前功能验证清单
 - `docs/自定义字幕源优化记录.md`：按源记录的优化变更日志与维护约定
-- `docs/字幕工具调研报告.md`：立项前的技术选型调研（历史归档）
-- `docs/快速启动与验证清单.md`：启动步骤与手动验证清单
+- `docs/CHANGELOG.md`：按版本记录的变更
+- `docs/archive/`：历史任务书、已实现方案与历史巡检/调研记录（只读存档）
 
 ## 许可与合规
 

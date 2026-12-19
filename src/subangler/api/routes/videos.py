@@ -7,6 +7,7 @@ from sqlalchemy import and_, exists, func, or_, select
 
 from ...auth import require_user
 from ...core.models import Subtitle, Video
+from ...core.subliminal_adapter import TARGET_LANG, TARGET_LANG_PREFIXES
 from ...worker.tasks import TaskContext
 from ..deps import get_ctx
 
@@ -28,7 +29,7 @@ _STATUS_GROUPS: dict[str, tuple[str, ...]] = {
 def _has_subtitle_lang(lang: str):
     """外挂字幕文件：语言代码以 lang 开头；zh 另兼容 zho/yue。"""
     terms = [Subtitle.language.like(f"{lang}%")]
-    if lang == "zh":
+    if lang == TARGET_LANG:
         terms.append(Subtitle.language.in_(("zho", "yue")))
     return exists(select(Subtitle.id).where(Subtitle.video_id == Video.id, or_(*terms)))
 
@@ -36,7 +37,7 @@ def _has_subtitle_lang(lang: str):
 def _has_embedded_lang(lang: str):
     """内嵌字幕轨：embedded_langs 逗号分隔，token 以 lang 开头；zh 另兼容 zho/yue。"""
     langs = func.coalesce(Video.embedded_langs, "")
-    prefixes = ("zh", "zho", "yue") if lang == "zh" else (lang,)
+    prefixes = TARGET_LANG_PREFIXES if lang == TARGET_LANG else (lang,)
     return or_(*(
         or_(langs.like(f"{p}%"), langs.like(f"%,{p}%"))
         for p in prefixes
@@ -52,7 +53,7 @@ def _status_condition(status: str | None):
     if not status:
         return None
     if status == "missing_zh":
-        return _missing_lang_condition("zh")
+        return _missing_lang_condition(TARGET_LANG)
     group = _STATUS_GROUPS.get(status)
     if group:
         return Video.status.in_(group)
@@ -62,14 +63,14 @@ def _status_condition(status: str | None):
 @router.get("/stats")
 def video_stats(ctx: TaskContext = Depends(get_ctx)) -> dict:
     """全库字幕统计（不截断），口径与总览页原先前端计算一致。"""
-    has_zh = or_(_has_subtitle_lang("zh"), _has_embedded_lang("zh"))
+    has_zh = or_(_has_subtitle_lang(TARGET_LANG), _has_embedded_lang(TARGET_LANG))
     with ctx.SessionLocal() as session:
         total = session.execute(select(func.count()).select_from(Video)).scalar_one()
         has_subtitle = session.execute(
             select(func.count()).select_from(Video).where(has_zh)
         ).scalar_one()
         embedded = session.execute(
-            select(func.count()).select_from(Video).where(_has_embedded_lang("zh"))
+            select(func.count()).select_from(Video).where(_has_embedded_lang(TARGET_LANG))
         ).scalar_one()
         scanned = session.execute(
             select(func.count()).select_from(Video).where(Video.status == "scanned")

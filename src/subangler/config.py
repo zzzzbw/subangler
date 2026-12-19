@@ -147,6 +147,32 @@ def normalize_provider_name(name: str) -> str:
     return re.sub(r"[._-]", "", (name or "").strip().lower())
 
 
+def normalize_rate_limit_value(raw: Any) -> int | dict[str, int]:
+    """严格校验并规范化单个源的配额值（路由写入与配置中心共用一套规则）。
+
+    接受整数 N（60 秒窗口，0 = 不限速）或 {"count": N, "window_seconds": W}；
+    不接受 bool、非整数数值、负数 count 或 <1 的窗口。非法值抛 ValueError。
+    """
+    if isinstance(raw, bool):
+        raise ValueError("配额格式非法")
+    if isinstance(raw, dict):
+        count = raw.get("count", 0)
+        window = raw.get("window_seconds", 60)
+        if (isinstance(count, bool) or isinstance(window, bool)
+                or not isinstance(count, (int, float)) or not isinstance(window, (int, float))
+                or int(count) != count or int(window) != window
+                or count < 0 or window < 1):
+            raise ValueError("配额格式非法：count 需 >=0，window_seconds 需 >=1")
+        return {"count": int(count), "window_seconds": int(window)}
+    if isinstance(raw, (int, float)):
+        if int(raw) != raw:
+            raise ValueError("配额格式非法")
+        if raw < 0:
+            raise ValueError("配额上限不能为负数")
+        return int(raw)
+    raise ValueError("配额格式非法")
+
+
 def _parse_rate_limit(value: Any) -> RateLimit:
     """把单个配额值解析为 RateLimit。
 

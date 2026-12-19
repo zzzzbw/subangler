@@ -96,14 +96,6 @@ class ScanScheduler:
         if self._thread:
             self._thread.join(timeout=5)
 
-    @staticmethod
-    def _cron_hhmm(cron: str) -> tuple[int, int] | None:
-        """兼容旧调用：只接受 daily，返回 (h, m)。"""
-        parsed = parse_scan_cron(cron)
-        if parsed and parsed[0] == "daily":
-            return parsed[1], parsed[2]
-        return None
-
     def _loop(self) -> None:
         while not self._stop.is_set():
             try:

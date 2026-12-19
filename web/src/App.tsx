@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { api, ApiError } from './api'
 import type { UserInfo } from './types'
-import { Spinner, ToastStack, useToasts } from './components/ui'
+import { Dot, Spinner, ToastStack, useToasts } from './components/ui'
 import Dashboard from './pages/Dashboard'
 import Libraries from './pages/Libraries'
 import Videos from './pages/Videos'
@@ -74,7 +74,7 @@ export default function App() {
         </nav>
         <div className="sidebar-foot">
           <div className="health-chip" title="系统健康状态">
-            <span className={`dot dot-${healthOk === null ? 'muted' : healthOk ? 'ok' : 'error'}`} />
+            <Dot tone={healthOk === null ? 'muted' : healthOk ? 'ok' : 'error'} />
             系统{healthOk === null ? '检查中' : healthOk ? '正常' : '异常'}
           </div>
           <button className="user-chip" onClick={async () => {
@@ -93,7 +93,7 @@ export default function App() {
         <header className="topbar">
           <div className="crumb">{NAV.find((n) => n.to === location.pathname)?.label || 'SubAngler'}</div>
           <div className="topbar-right">
-            <span className="version">v0.2.0</span>
+            <span className="version">v{__APP_VERSION__}</span>
           </div>
         </header>
         <div className="content">

@@ -28,6 +28,10 @@ logger = logging.getLogger(__name__)
 # 解析逻辑升级时手工加 1，全库会重新解析一次（增量扫描的指纹第三项）。
 REFINE_VERSION = 1
 
+# 系统固定单中文：目标语言 alpha2 及其等价语言码前缀（zh/zho/yue 都视为中文字幕）。
+TARGET_LANG = "zh"
+TARGET_LANG_PREFIXES = ("zh", "zho", "yue")
+
 # 配置里的语言码是 alpha2（zh/en），babelfish 构造需用 fromalpha2
 _ALPHA3 = {"zh": "zho", "en": "eng", "ja": "jpn", "ko": "kor", "fr": "fra", "de": "deu", "es": "spa"}
 

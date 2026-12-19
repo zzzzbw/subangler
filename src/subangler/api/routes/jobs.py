@@ -13,6 +13,7 @@ from sqlalchemy import desc, func, select
 
 from ...auth import require_user
 from ...core.models import DecisionLog, Job, Video
+from ...core.subliminal_adapter import TARGET_LANG
 from ...worker.tasks import TaskContext
 from ..deps import get_ctx
 
@@ -21,6 +22,7 @@ router = APIRouter(prefix="/api/jobs", tags=["jobs"], dependencies=[Depends(requ
 
 class DownloadRequest(BaseModel):
     video_ids: list[int]
+    # 兼容字段：系统固定单中文，请求里的 languages 会被忽略。
     languages: list[str] | None = None
     source_job_id: int | None = None
 
@@ -30,7 +32,7 @@ def create_download(payload: DownloadRequest, ctx: TaskContext = Depends(get_ctx
     if not payload.video_ids:
         raise HTTPException(status_code=400, detail="video_ids 不能为空")
     # 系统固定为单中文：无论调用方传什么语言都收敛为中文。
-    body: dict[str, Any] = {"video_ids": payload.video_ids, "languages": ["zh"]}
+    body: dict[str, Any] = {"video_ids": payload.video_ids, "languages": [TARGET_LANG]}
     if payload.source_job_id is not None:
         body["source_job_id"] = payload.source_job_id
     with ctx.SessionLocal() as session:

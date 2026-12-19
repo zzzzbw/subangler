@@ -16,7 +16,7 @@ from pathlib import Path
 
 import httpx
 
-ROOT = Path(__file__).resolve().parent.parent  # 项目根（脚本位于 scripts/）
+ROOT = Path(__file__).resolve().parent.parent.parent  # 项目根（脚本位于 scripts/archive/）
 PORT = 8795
 BASE = f"http://127.0.0.1:{PORT}"
 PASS = 0

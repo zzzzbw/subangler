@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { api } from '../api'
 import type { Job, Decision } from '../types'
-import { Badge, Card, Empty, ErrorBox, Spinner, PageHead, baseName, humanizeReason, langLabel, stateTone, timeAgo, type ToastPush } from '../components/ui'
+import { Badge, Card, Dot, Empty, ErrorBox, Spinner, PageHead, humanizeReason, langLabel, splitPath, stateTone, timeAgo, type ToastPush } from '../components/ui'
 
 const MAX_DECISIONS = 200
 
@@ -172,7 +172,7 @@ export default function Jobs({ push }: { push: ToastPush }) {
                 <span className="job-progress-num">{shownProgress}%</span>
               </div>
               <div className="job-progress-track big"><div className="job-progress-fill" style={{ width: `${shownProgress}%` }} /></div>
-              {shownState === 'RUNNING' && <p className="live-hint"><span className="dot dot-ok dot-pulse" /> 实时更新中（SSE）</p>}
+              {shownState === 'RUNNING' && <p className="live-hint"><Dot tone="ok" pulse /> 实时更新中（SSE）</p>}
               {shownState !== 'SUCCESS' && (active.error_message || live?.error_message) && (
                 <div className={active.error_code === 'QUOTA_PENDING' ? 'warn-box' : 'error-box'}>
                   <span>{active.error_code === 'QUOTA_PENDING'
@@ -479,12 +479,6 @@ function downloadTone(status?: string): string {
   if (status === 'failed' || status === 'throttled') return 'error'
   if (status === 'below_threshold' || status === 'no_candidate' || status === 'quota_pending') return 'warn'
   return 'muted'
-}
-
-// 兼容 Windows 反斜杠与 POSIX 斜杠路径。
-function splitPath(path: string): { name: string; dir: string } {
-  const i = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'))
-  return i >= 0 ? { name: baseName(path), dir: path.slice(0, i) } : { name: baseName(path), dir: '' }
 }
 
 function stepLabel(step: string): string {

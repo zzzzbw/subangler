@@ -10,14 +10,14 @@ export function useRevealSecret() {
   const isRevealed = useCallback((key: string) => revealed[key] !== undefined, [revealed])
   const revealValue = useCallback((key: string) => revealed[key], [revealed])
 
-  /** 收起显示（隐藏明文）。 */
-  const hideReveal = useCallback((key: string) => {
-    setRevealed((prev) => { const next = { ...prev }; delete next[key]; return next })
-  }, [])
-
-  /** 用户重新输入后清除已展开的明文，避免用旧明文覆盖新草稿。 */
+  /** 收起显示：清除已展开的明文（隐藏、或用户重新输入后清除旧明文）。 */
   const clearReveal = useCallback((key: string) => {
-    setRevealed((prev) => { const next = { ...prev }; delete next[key]; return next })
+    setRevealed((prev) => {
+      if (!(key in prev)) return prev
+      const next = { ...prev }
+      delete next[key]
+      return next
+    })
   }, [])
 
   /** 展开全部清除（重新加载/切换面板时）。 */
@@ -36,7 +36,7 @@ export function useRevealSecret() {
     onError?: (message: string) => void,
   ): Promise<string | null> => {
     if (revealed[key] !== undefined) {
-      hideReveal(key)
+      clearReveal(key)
       return null
     }
     const current = String(draftValue ?? '')
@@ -53,9 +53,9 @@ export function useRevealSecret() {
       onError?.((e as Error).message)
       return null
     }
-  }, [revealed, hideReveal])
+  }, [revealed, clearReveal])
 
   return {
-    isRevealed, revealValue, toggleReveal, hideReveal, clearReveal, resetReveal,
+    isRevealed, revealValue, toggleReveal, clearReveal, resetReveal,
   }
 }

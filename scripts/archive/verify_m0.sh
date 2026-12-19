@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# 基础冒烟验收：在 WSL/Git Bash 中运行
+# 历史里程碑冒烟验收脚本（M0 时期）；现行回归直接用 pytest。路径按 scripts/archive/ 调整。
 set -e
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 PY=.venv/Scripts/python
+# 冒烟阶段独立临时库，避免污染默认 config/subangler.db
+SMOKE_DB="$(mktemp -t subangler-smoke-XXXXXX.db)"
 
 echo "== 1. 语法检查 =="
 $PY -m py_compile src/subangler/*.py src/subangler/core/*.py src/subangler/api/*.py src/subangler/api/routes/*.py tests/*.py
@@ -14,7 +16,7 @@ echo "== 3. doctor 自检 =="
 $PY -m subangler.doctor --skip-providers
 
 echo "== 4. 启动服务并冒烟测试 =="
-export ADMIN_USERNAME=admin ADMIN_PASSWORD=smoke-test-password
+export ADMIN_USERNAME=admin ADMIN_PASSWORD=smoke-test-password SUBANGLER_DB_PATH="$SMOKE_DB"
 $PY -m subangler.main &
 PID=$!
 trap 'kill $PID 2>/dev/null || true' EXIT

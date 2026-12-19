@@ -1,7 +1,7 @@
 services:
   subangler:
     build: .
-    image: subangler:0.1.0
+    image: subangler:0.2.0
     container_name: subangler
     restart: unless-stopped
     ports:

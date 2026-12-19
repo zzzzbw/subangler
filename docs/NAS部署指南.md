@@ -44,17 +44,22 @@ gh secret set DOCKERHUB_TOKEN --body "你的token"
 **方式 A：打版本标签（推荐，自动生成 latest + 版本号）**
 
 ```bash
-git tag v0.1.0
-git push origin v0.1.0
+git tag v0.2.0        # 以当前版本号为例
+git push origin v0.2.0
 ```
 
-推送标签后到仓库 Actions 页可看到构建进度。完成后 Docker Hub 上会有两个标签：`0.1.0` 和 `latest`。
+推送标签后到仓库 Actions 页可看到构建进度。完成后 Docker Hub 上会有两个标签：`0.2.0` 和 `latest`。
 
 **方式 B：手动触发**
 
 GitHub 仓库 → Actions → 「构建并推送 Docker 镜像」→ Run workflow，可填版本号；留空则用时间戳。
 
-> 后续每次发版：改 `pyproject.toml` 的版本号 → 提交 → 打对应标签推送即可。
+> **发版检查清单**（版本号单一来源未合并前需同步全部位置）：
+> 1. 改 `pyproject.toml`、`src/subangler/__init__.py`、`web/package.json` 三处版本号（`tests/test_version_consistency.py` 会校验一致；页面右上角版本由 `vite.config.ts` 从 `package.json` 注入）；
+> 2. 需要本地构建镜像时同步 `docker-compose.yml` 的 `image: subangler:<版本>`；
+> 3. `docs/CHANGELOG.md` 记一条；
+> 4. 提交 → `git tag v<版本> && git push origin v<版本>` 触发 Actions；
+> 5. NAS 上拉取新镜像（见「日常维护」）。
 
 ## 第三步：NAS 上部署
 
@@ -63,7 +68,7 @@ GitHub 仓库 → Actions → 「构建并推送 Docker 镜像」→ Run workflo
 3. 在同目录创建 `.env`：
 
 ```ini
-ADMIN_USERNAME=boabo
+ADMIN_USERNAME=admin
 ADMIN_PASSWORD=请改成强密码
 MEDIA_ROOT=/volume1/tvshows
 ```

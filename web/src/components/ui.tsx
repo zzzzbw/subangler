@@ -201,6 +201,12 @@ export function baseName(path: string): string {
   return parts[parts.length - 1] || path
 }
 
+/** 拆路径为文件名与所在目录，兼容两种分隔符。 */
+export function splitPath(path: string): { name: string; dir: string } {
+  const i = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'))
+  return i >= 0 ? { name: baseName(path), dir: path.slice(0, i) } : { name: baseName(path), dir: '' }
+}
+
 export function stateTone(state: string): string {
   if (state === 'SUCCESS' || state === 'ok') return 'ok'
   if (state === 'PARTIAL' || state === 'warn' || state === 'RUNNING') return 'warn'

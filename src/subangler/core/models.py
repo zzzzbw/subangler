@@ -22,6 +22,10 @@ from sqlalchemy.orm import declarative_base
 
 Base = declarative_base()
 
+# 新建媒体库的默认扫描参数（ORM 列默认与 API 入参默认共用，避免两处漂移）。
+DEFAULT_SCAN_CRON = "0 3 * * *"
+DEFAULT_SCAN_DEPTH = 3
+
 
 class MediaLibrary(Base):
     __tablename__ = "media_library"
@@ -29,8 +33,8 @@ class MediaLibrary(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     root_path = Column(String(512), nullable=False, unique=True)
     name = Column(String(128), nullable=False, default="")
-    scan_cron = Column(String(64), nullable=False, default="0 3 * * *")
-    scan_depth = Column(Integer, nullable=False, default=3)
+    scan_cron = Column(String(64), nullable=False, default=DEFAULT_SCAN_CRON)
+    scan_depth = Column(Integer, nullable=False, default=DEFAULT_SCAN_DEPTH)
     # JSON 数组字符串：glob 规则，如 ["*sample*", "*/@eaDir/*"]，命中路径则跳过。
     exclude_patterns = Column(Text, nullable=False, default="[]", server_default="[]")
     enabled = Column(Boolean, nullable=False, default=True)
@@ -226,6 +230,7 @@ def ensure_schema(engine) -> None:
                     conn.execute(text(f"ALTER TABLE media_library ADD COLUMN {ddl}"))
 
     # 历史数据：旧版把「内嵌字幕轨」也标成 has_subtitle，与外挂字幕语义混用。
+    # 属于幂等兜底（条件只会命中当前逻辑不会产生的新状态），保留在每次启动执行。
     # 将「仅内嵌、无外挂字幕文件记录」的视频改为 embedded_subtitle；幂等，可每次启动执行。
     if "video" in tables and "subtitle" in tables:
         with engine.begin() as conn:

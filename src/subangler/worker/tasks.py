@@ -18,21 +18,36 @@ from typing import Any, Callable
 from sqlalchemy import select, update
 from sqlalchemy.orm import sessionmaker
 
-from ..config import ConfigStore
+from ..config import DEFAULTS, ConfigStore
 from ..core.db import make_engine, utcnow_naive
 from ..core.models import Base, CandidateRow, DecisionLog, Job, MediaLibrary, Subtitle, Video, ensure_schema
 from ..core.orchestrator import DownloadOutcome, DownloadOrchestrator, OrchestratorConfig
 from ..core.quota import QuotaManager
 from ..core.subliminal_adapter import (
     REFINE_VERSION,
+    TARGET_LANG,
     SubliminalKernel,
     is_same_base_language,
     match_sibling_subtitles,
     walk_once,
 )
+from ..providers.custom.factory import build_custom_providers
+
+logger = logging.getLogger(__name__)
 
 # 系统固定单中文：外挂字幕对账与状态推导的目标语言。
-TARGET_LANGUAGES = ("zh",)
+TARGET_LANGUAGES = (TARGET_LANG,)
+
+ProgressCB = Callable[[int, str], None]
+
+# 配额等待相关 step 的附加字段：落库到 candidate_json，供任务页决策日志展示。
+_EXTRA_FIELDS: dict[str, tuple[str, ...]] = {
+    "quota_wait": ("trigger", "wait_seconds"),
+    "provider_waiting": ("wait_seconds",),
+    "quota_resumed": ("waited_seconds",),
+    "quota_fallback": ("from_provider", "to_provider"),
+    "quota_unprocessed": ("trigger", "wait_seconds"),
+}
 
 
 def _is_target_language(code: str) -> bool:
@@ -49,20 +64,76 @@ def _derive_status(session, video_id: int, has_embedded: bool, skip_existing: bo
     if has_embedded and skip_existing:
         return "embedded_subtitle"
     return "scanned"
-from ..providers.custom.factory import build_custom_providers
 
-logger = logging.getLogger(__name__)
 
-ProgressCB = Callable[[int, str], None]
+def _has_current_fingerprint(mtime_ns: int | None, file_size: int | None,
+                             refine_ver: int | None) -> bool:
+    """库内指纹完整且解析版本一致（可复用已入库存的元数据）。"""
+    return mtime_ns is not None and file_size is not None and refine_ver == REFINE_VERSION
 
-# 配额等待相关 step 的附加字段：落库到 candidate_json，供任务页决策日志展示。
-_EXTRA_FIELDS: dict[str, tuple[str, ...]] = {
-    "quota_wait": ("trigger", "wait_seconds"),
-    "provider_waiting": ("wait_seconds",),
-    "quota_resumed": ("waited_seconds",),
-    "quota_fallback": ("from_provider", "to_provider"),
-    "quota_unprocessed": ("trigger", "wait_seconds"),
-}
+
+def _fingerprint_matches(fp: tuple[int | None, int | None, int | None] | None,
+                         mtime_ns: int, size: int) -> bool:
+    """库内指纹与当前文件 (mtime_ns, size) 及当前解析版本三项全等。"""
+    return fp is not None and _has_current_fingerprint(*fp) and fp == (mtime_ns, size, REFINE_VERSION)
+
+
+def _video_fields(info: dict[str, Any], mtime_ns: int, size: int) -> dict[str, Any]:
+    """解析结果 + 文件指纹 → Video 列取值（扫描 / 单文件入库 / 下载缓存共用字段表）。"""
+    return {
+        "title": info.get("title"), "year": info.get("year"),
+        "season": info.get("season"), "episode": info.get("episode"),
+        "video_hash": (info.get("hashes") or {}).get("opensubtitles"),
+        "fps": str(info.get("frame_rate") or "") or None,
+        "embedded_langs": ",".join(info.get("subtitle_languages") or []) or None,
+        "mtime_ns": mtime_ns, "file_size": size, "refine_ver": REFINE_VERSION,
+    }
+
+
+def _cached_video_meta(video: Video) -> dict[str, Any]:
+    """下载阶段复用的库内元数据快照（键名与 orchestrator 的 cached 参数约定一致）。"""
+    return {
+        "mtime_ns": video.mtime_ns, "file_size": video.file_size, "refine_ver": video.refine_ver,
+        "title": video.title, "year": video.year, "season": video.season,
+        "episode": video.episode, "video_hash": video.video_hash,
+        "embedded_langs": video.embedded_langs,
+    }
+
+
+def _reconcile_subtitles(session, video: Video, path: str, dir_names: set[str],
+                         job_id: int | None) -> tuple[bool, int, int]:
+    """外挂字幕对账（方案 §6）：R2 移除已不存在的记录 → R1 发现同目录目标语言字幕。
+
+    dir_names 为该视频所在目录的文件名集合（由调用方遍历得到，避免重复读目录）。
+    只 add/delete Subtitle，不 commit；返回 (字幕记录有变化, 新增数, 移除数)。
+    """
+    directory = os.path.dirname(path)
+    changed = False
+    found = 0
+    removed = 0
+    present_files = {
+        os.path.normcase(os.path.normpath(os.path.join(directory, n))) for n in dir_names
+    }
+    for sub in list(session.execute(select(Subtitle).where(Subtitle.video_id == video.id)).scalars()):
+        if os.path.normcase(os.path.normpath(sub.path)) not in present_files:
+            session.delete(sub)
+            removed += 1
+            changed = True
+            _scan_log(session, job_id, "scan_subtitle_removed", f"移除外挂字幕记录：{sub.path}",
+                      {"video": path, "path": sub.path})
+    subs = session.execute(select(Subtitle).where(Subtitle.video_id == video.id)).scalars().all()
+    if not any(_is_target_language(sub.language) for sub in subs):
+        matches = match_sibling_subtitles(path, dir_names, TARGET_LANGUAGES)
+        if matches:
+            lang, filename = matches[0]
+            sub_path = os.path.join(directory, filename)
+            session.add(Subtitle(video_id=video.id, language=TARGET_LANG, path=sub_path,
+                                 provider=None, hash=None, score=None, is_manual=True))
+            found += 1
+            changed = True
+            _scan_log(session, job_id, "scan_subtitle_found", f"发现外挂字幕：{sub_path}",
+                      {"video": path, "path": sub_path, "language": lang})
+    return changed, found, removed
 
 
 @dataclass
@@ -87,24 +158,25 @@ class TaskContext:
         store = self.config_store
         enabled = list(store.get("providers.enabled") or [])
 
-        def _int_cfg(key: str, default: int) -> int:
+        def _int_cfg(key: str) -> int:
             raw = store.get(key)
-            return default if raw in (None, "") else int(raw)
+            return int(DEFAULTS[key].default if raw in (None, "") else raw)
 
         # 系统固定为单中文：只跑中文轮，不请求英文、不产生英文字幕与英文日志。
         # 历史英文字幕文件保留不动，状态仍按"有字幕"处理。
         cfg = OrchestratorConfig(
-            languages=["zh"],
-            min_score=_int_cfg("providers.min_score", 60),
+            languages=[TARGET_LANG],
+            min_score=_int_cfg("providers.min_score"),
             providers=enabled,
-            selection_mode=str(store.get("providers.selection_mode") or "score"),
+            selection_mode=str(store.get("providers.selection_mode")
+                               or DEFAULTS["providers.selection_mode"].default),
             provider_order=list(store.get("providers.priority") or []),
             skip_existing=bool(store.get("output.skip_existing")),
             single_file=False,
             rate_limits=dict(store.get("providers.rate_limit") or {}),
             quota_wait_enabled=bool(store.get("providers.quota_wait_enabled")),
-            quota_wait_max_seconds=_int_cfg("providers.quota_wait_max_seconds", 600),
-            quota_wait_max_retries=_int_cfg("providers.quota_wait_max_retries", 2),
+            quota_wait_max_seconds=_int_cfg("providers.quota_wait_max_seconds"),
+            quota_wait_max_retries=_int_cfg("providers.quota_wait_max_retries"),
         )
         configs: dict[str, Any] = {}
         api_key = store.get_secret("credentials.opensubtitles_api_key")
@@ -205,14 +277,11 @@ def enqueue_scan(session, library_id: int, mode: str = "incremental") -> tuple[J
 
 def _job_log(ctx: TaskContext, job_id: int | None, step: str, reason: str,
              candidates: dict[str, Any] | None = None) -> None:
-    """写一条任务级决策日志，供任务详情展示。"""
+    """写一条任务级决策日志（独立事务），供任务详情展示。"""
     if job_id is None:
         return
     with ctx.SessionLocal() as session:
-        session.add(DecisionLog(
-            job_id=job_id, step=step, reason=reason,
-            candidate_json=json.dumps(candidates, ensure_ascii=False) if candidates is not None else None,
-        ))
+        _scan_log(session, job_id, step, reason, candidates)
         session.commit()
 
 
@@ -337,11 +406,8 @@ def run_scan_library(ctx: TaskContext, library_id: int, job_id: int | None = Non
     to_refine: list[str] = []
     for path, (mtime_ns, size) in listing.videos.items():
         row = rows.get(path)
-        fingerprint = None
-        if row:
-            _, db_mtime, db_size, db_ver, *_ = row
-            fingerprint = (db_mtime, db_size, db_ver)
-        if mode == "incremental" and fingerprint == (mtime_ns, size, REFINE_VERSION):
+        fingerprint = (row[1], row[2], row[3]) if row else None
+        if mode == "incremental" and _fingerprint_matches(fingerprint, mtime_ns, size):
             reused += 1
         elif (mode == "incremental" and first_scan and row and row[1] is None
               and last_ok is not None
@@ -403,15 +469,7 @@ def run_scan_library(ctx: TaskContext, library_id: int, job_id: int | None = Non
             if path in rows:
                 continue
             mtime_ns, size = current[path]
-            video_hash = (info.get("hashes") or {}).get("opensubtitles")
-            new_video_vals[path] = {
-                "title": info.get("title"), "year": info.get("year"),
-                "season": info.get("season"), "episode": info.get("episode"),
-                "video_hash": video_hash,
-                "fps": str(info.get("frame_rate") or "") or None,
-                "embedded_langs": ",".join(info.get("subtitle_languages") or []) or None,
-                "mtime_ns": mtime_ns, "file_size": size, "refine_ver": REFINE_VERSION,
-            }
+            new_video_vals[path] = _video_fields(info, mtime_ns, size)
 
         # 移动识别：新增路径与 not_seen 的旧行 size + hash 相同 → 更新旧行路径，不当新增。
         moved_from: dict[str, str] = {}
@@ -444,14 +502,7 @@ def run_scan_library(ctx: TaskContext, library_id: int, job_id: int | None = Non
             mtime_ns, size = current[path]
             if row:
                 video = session.get(Video, row[0])
-                for key, value in {
-                    "title": info.get("title"), "year": info.get("year"),
-                    "season": info.get("season"), "episode": info.get("episode"),
-                    "video_hash": (info.get("hashes") or {}).get("opensubtitles"),
-                    "fps": str(info.get("frame_rate") or "") or None,
-                    "embedded_langs": ",".join(info.get("subtitle_languages") or []) or None,
-                    "mtime_ns": mtime_ns, "file_size": size, "refine_ver": REFINE_VERSION,
-                }.items():
+                for key, value in _video_fields(info, mtime_ns, size).items():
                     setattr(video, key, value)
                 db_mtime, db_size, db_ver = row[1], row[2], row[3]
                 if mode == "full":
@@ -497,40 +548,17 @@ def run_scan_library(ctx: TaskContext, library_id: int, job_id: int | None = Non
                     select(Video).where(Video.library_id == library_id, Video.path == path)
                 ).scalar_one_or_none()
 
-        present_files = {
-            os.path.normcase(os.path.normpath(os.path.join(d, n)))
-            for d, names in listing.files.items() for n in names
-        }
         subtitle_changed: set[str] = set()
-        # R2 移除：字幕记录文件已不在清单里 → 删除记录。
         for path, video in present_videos.items():
             if video is None:
                 continue
-            for sub in list(session.execute(select(Subtitle).where(Subtitle.video_id == video.id)).scalars()):
-                if os.path.normcase(os.path.normpath(sub.path)) not in present_files:
-                    session.delete(sub)
-                    subtitles_removed += 1
-                    subtitle_changed.add(path)
-                    _scan_log(session, job_id, "scan_subtitle_removed", f"移除外挂字幕记录：{sub.path}",
-                              {"video": path, "path": sub.path})
-        # R1 发现：无目标语言记录的视频，找同目录外挂字幕，取第一个登记。
-        for path, video in present_videos.items():
-            if video is None:
-                continue
-            subs = session.execute(select(Subtitle).where(Subtitle.video_id == video.id)).scalars().all()
-            if any(_is_target_language(sub.language) for sub in subs):
-                continue
-            directory = os.path.dirname(path)
-            matches = match_sibling_subtitles(path, listing.files.get(directory, set()), TARGET_LANGUAGES)
-            if matches:
-                lang, filename = matches[0]
-                sub_path = os.path.join(directory, filename)
-                session.add(Subtitle(video_id=video.id, language="zh", path=sub_path,
-                                     provider=None, hash=None, score=None, is_manual=True))
-                subtitles_found += 1
+            changed, found, removed = _reconcile_subtitles(
+                session, video, path, listing.files.get(os.path.dirname(path), set()), job_id
+            )
+            subtitles_found += found
+            subtitles_removed += removed
+            if changed:
                 subtitle_changed.add(path)
-                _scan_log(session, job_id, "scan_subtitle_found", f"发现外挂字幕：{sub_path}",
-                          {"video": path, "path": sub_path, "language": lang})
 
         # 状态处理（方案 §5.1）：文件被重新解析才重置；文件未变时只处理两种例外。
         for path, video in present_videos.items():
@@ -538,19 +566,11 @@ def run_scan_library(ctx: TaskContext, library_id: int, job_id: int | None = Non
                 continue
             row = rows.get(path) or (rows.get(moved_from[path]) if path in moved_from else None)
             old_status = row[4] if row else None
-            if path in reset_paths:
-                # 本轮重新解析（新增 / 变更 / 全量 / 移动）→ 重置状态
+            # 重新解析（新增 / 变更 / 全量 / 移动）→ 重置；
+            # 文件未变但脱离失联 / 字幕记录变化 → 按现实修正；其他情况不动，保留 needs_attention。
+            if path in reset_paths or old_status == "missing" or path in subtitle_changed:
                 has_embedded = bool(video.embedded_langs)
                 video.status = _derive_status(session, video.id, has_embedded, skip_existing)
-            elif old_status == "missing":
-                # 文件未变但脱离失联 → 推导
-                has_embedded = bool(video.embedded_langs)
-                video.status = _derive_status(session, video.id, has_embedded, skip_existing)
-            elif path in subtitle_changed:
-                # 文件未变但字幕记录变化 → 按现实修正
-                has_embedded = bool(video.embedded_langs)
-                video.status = _derive_status(session, video.id, has_embedded, skip_existing)
-            # 其他情况：不写 status，保留 needs_attention
 
         # 自动下载候选：本轮新增/变更且最终为 scanned（全量模式为空）。
         # 失联移回、字幕记录变化、补指纹、版本重解析都不在 added/changed 里，自然排除。
@@ -573,7 +593,7 @@ def run_scan_library(ctx: TaskContext, library_id: int, job_id: int | None = Non
                     type="download_batch",
                     payload_json=json.dumps({
                         "video_ids": auto_ids,
-                        "languages": ["zh"],
+                        "languages": [TARGET_LANG],
                         "source_job_id": job_id,
                     }, ensure_ascii=False),
                     state="PENDING",
@@ -657,7 +677,7 @@ def run_csf_add_job(ctx: TaskContext, payload: dict[str, Any], job_id: int | Non
                  "已有下载任务在排队或执行，跳过下载", {"video_id": video_id})
         set_job_state(ctx, job_id, "SUCCESS", 100)
         return {"skipped": "queued", "video_id": video_id}
-    return run_download_batch(ctx, [video_id], ["zh"], job_id=job_id, progress=progress)
+    return run_download_batch(ctx, [video_id], [TARGET_LANG], job_id=job_id, progress=progress)
 
 
 def ingest_single_video(ctx: TaskContext, library_id: int, path: str,
@@ -694,12 +714,8 @@ def ingest_single_video(ctx: TaskContext, library_id: int, path: str,
     fp = (st.st_mtime_ns, st.st_size)
 
     # 指纹判定：三项全等才复用（无行 / 任一不等 / 任一为 None → 解析）。
-    need_parse = True
-    if snap is not None:
-        db_mtime, db_size, db_ver = snap[1], snap[2], snap[3]
-        if (db_mtime is not None and db_size is not None and db_ver is not None
-                and (db_mtime, db_size, db_ver) == (fp[0], fp[1], REFINE_VERSION)):
-            need_parse = False
+    snap_fp = (snap[1], snap[2], snap[3]) if snap else None
+    need_parse = not _fingerprint_matches(snap_fp, fp[0], fp[1])
 
     parsed_info: dict[str, Any] | None = None
     if need_parse:
@@ -730,14 +746,7 @@ def ingest_single_video(ctx: TaskContext, library_id: int, path: str,
     with ctx.SessionLocal() as session:
         video = session.get(Video, snap[0]) if snap else None
         if parsed_info is not None:
-            vals = {
-                "title": parsed_info.get("title"), "year": parsed_info.get("year"),
-                "season": parsed_info.get("season"), "episode": parsed_info.get("episode"),
-                "video_hash": (parsed_info.get("hashes") or {}).get("opensubtitles"),
-                "fps": str(parsed_info.get("frame_rate") or "") or None,
-                "embedded_langs": ",".join(parsed_info.get("subtitle_languages") or []) or None,
-                "mtime_ns": fp[0], "file_size": fp[1], "refine_ver": REFINE_VERSION,
-            }
+            vals = _video_fields(parsed_info, fp[0], fp[1])
             if video is None:
                 video = Video(library_id=library_id, path=path, status="scanned", **vals)
                 session.add(video)
@@ -756,30 +765,11 @@ def ingest_single_video(ctx: TaskContext, library_id: int, path: str,
         # 外挂字幕对账（R2 移除 → R1 发现），只针对本视频所在目录。
         directory = os.path.dirname(path)
         try:
-            names = set(os.listdir(directory))
+            names: set[str] | None = set(os.listdir(directory))
         except OSError:
             names = None  # 目录读不到：跳过对账，绝不因读错删记录
         if names is not None:
-            present_files = {
-                os.path.normcase(os.path.normpath(os.path.join(directory, n))) for n in names
-            }
-            for sub in list(session.execute(select(Subtitle).where(Subtitle.video_id == video.id)).scalars()):
-                if os.path.normcase(os.path.normpath(sub.path)) not in present_files:
-                    session.delete(sub)
-                    subtitle_changed = True
-                    _scan_log(session, job_id, "scan_subtitle_removed", f"移除外挂字幕记录：{sub.path}",
-                              {"video": path, "path": sub.path})
-            subs = session.execute(select(Subtitle).where(Subtitle.video_id == video.id)).scalars().all()
-            if not any(_is_target_language(s.language) for s in subs):
-                matches = match_sibling_subtitles(path, names, TARGET_LANGUAGES)
-                if matches:
-                    lang, filename = matches[0]
-                    sub_path = os.path.join(directory, filename)
-                    session.add(Subtitle(video_id=video.id, language="zh", path=sub_path,
-                                         provider=None, hash=None, score=None, is_manual=True))
-                    subtitle_changed = True
-                    _scan_log(session, job_id, "scan_subtitle_found", f"发现外挂字幕：{sub_path}",
-                              {"video": path, "path": sub_path, "language": lang})
+            subtitle_changed, _, _ = _reconcile_subtitles(session, video, path, names, job_id)
 
         # 状态推导：重新解析 / 从 missing 恢复 / 字幕变化时才推导。
         if parsed_info is not None or (snap and snap[4] == "missing") or subtitle_changed:
@@ -798,14 +788,8 @@ def run_download_batch(ctx: TaskContext, video_ids: list[int], languages: list[s
         # 指纹完整且解析版本一致时复用库内元数据，下载阶段不再 refine。
         cached_by_id: dict[int, dict[str, Any] | None] = {}
         for v in videos:
-            if (v.mtime_ns is not None and v.file_size is not None
-                    and v.refine_ver is not None and v.refine_ver == REFINE_VERSION):
-                cached_by_id[v.id] = {
-                    "mtime_ns": v.mtime_ns, "file_size": v.file_size, "refine_ver": v.refine_ver,
-                    "title": v.title, "year": v.year, "season": v.season,
-                    "episode": v.episode, "video_hash": v.video_hash,
-                    "embedded_langs": v.embedded_langs,
-                }
+            if _has_current_fingerprint(v.mtime_ns, v.file_size, v.refine_ver):
+                cached_by_id[v.id] = _cached_video_meta(v)
             else:
                 cached_by_id[v.id] = None
     total = len(videos)
@@ -830,7 +814,7 @@ def run_download_batch(ctx: TaskContext, video_ids: list[int], languages: list[s
 
     orch = ctx.orchestrator(progress, job_id=job_id, wait_fn=wait_fn)
     # 系统固定为单中文：忽略调用方传入的语言列表，始终只下载中文。
-    orch.config.languages = ["zh"]
+    orch.config.languages = [TARGET_LANG]
 
     outcomes: list[DownloadOutcome] = []
 

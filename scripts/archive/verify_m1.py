@@ -16,7 +16,7 @@ from pathlib import Path
 import httpx
 
 BASE = "http://127.0.0.1:8793"
-ROOT = Path(__file__).resolve().parent.parent  # 项目根（脚本位于 scripts/）
+ROOT = Path(__file__).resolve().parent.parent.parent  # 项目根（脚本位于 scripts/archive/）
 # 媒体目录由环境变量提供；未设置时跳过真实媒体验收，不写死个人路径。
 MEDIA = os.environ.get("VERIFY_MEDIA_DIR", "").strip()
 DB = str(ROOT / "config/m1_acceptance.db")

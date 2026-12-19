@@ -356,7 +356,7 @@ curl -X POST http://192.168.1.10:8765/api/v1/add-job \
 
 ### 5.5 查库与单文件扫描新增（ingest）
 
-目的：NAS-TOOLS 推送到达后**立刻确认自己的媒体库里有没有这个视频**；没有（或已变化）就只扫这一个文件把它新增进库，然后才拉字幕——不等定时扫描，也不触发整库扫描。复用扫描的同一套规则（见 `docs/增量扫描方案.md` §4/§5/§6）：
+目的：NAS-TOOLS 推送到达后**立刻确认自己的媒体库里有没有这个视频**；没有（或已变化）就只扫这一个文件把它新增进库，然后才拉字幕——不等定时扫描，也不触发整库扫描。复用扫描的同一套规则（见 `docs/archive/design/增量扫描方案.md` §4/§5/§6）：
 
 第一步（`csf_lookup`）：按 `library_id + 规范化路径` 查 `video` 表。
 
@@ -533,7 +533,7 @@ class BridgeRequest(Base):
 | T18 | 执行：解析期间文件 mtime 变化（不稳定） | 重试一次；仍不稳 → FAILED `FILE_UNSTABLE` |
 | T19 | 未实现的 CSF 接口（`GET /api/v1/job-status`、`POST /api/v1/change-job-status`、`POST /api/v1/add-video-played-info`、`del-video-played-info`） | 404/405，不写任何数据 |
 | T20 | 库内无行、但同目录已有 `zh` 外挂字幕 | 扫描新增时 R1 登记字幕、状态为非缺字幕 → 不下载，SUCCESS `csf_skip_existing`（验证「新增后先对账再决定是否拉取」） |
-| T21 | 已存在的桥接任务不会因 `scan_library` 或 `download_batch` 改变行为 | 现有 338 个测试全绿、无回归 |
+| T21 | 已存在的桥接任务不会因 `scan_library` 或 `download_batch` 改变行为 | 当时基线 338 个测试全绿、无回归（现以 `pytest` 全量结果为准） |
 | T22 | 设置页分组与审计标签 | `/api/config` 返回 3 个新键；`compat.` 归入「外部对接」；`csf_add_job` 类型文案与 step 文案出现在任务页 |
 
 真实联调（NAS-TOOLS 2.9.1，由用户执行；写入验收清单）：
@@ -596,5 +596,5 @@ class BridgeRequest(Base):
   - `web/templates/setting/subtitle.html`：`#modal-chinesesubfinder`（字段与提示语）
   - `app/utils/http_utils.py`：`RequestUtils._timeout = 20`
 - ChineseSubFinder API 设计文档：`https://github.com/allanpk716/ChineseSubFinder/blob/docs/DesignFile/ApiKey设计/ApiKey设计.md`（`/api/v1/*` 五个接口、鉴权、状态枚举、错误码）
-- sub-angler 侧参考：`docs/增量扫描方案.md`（指纹、状态规则、R1/R2 外挂字幕对账、护栏）、`docs/字幕工具详细设计方案.md` §7（任务与数据模型）、§8（REST API）、`src/subangler/main.py`（鉴权中间件）、`src/subangler/api/routes/jobs.py`（下载任务创建）、`src/subangler/worker/tasks.py`（`run_scan_library` / `run_download_batch`）
+- sub-angler 侧参考：`docs/archive/design/增量扫描方案.md`（指纹、状态规则、R1/R2 外挂字幕对账、护栏）、`docs/字幕工具详细设计方案.md` §7（任务与数据模型）、§8（REST API）、`src/subangler/main.py`（鉴权中间件）、`src/subangler/api/routes/jobs.py`（下载任务创建）、`src/subangler/worker/tasks.py`（`run_scan_library` / `run_download_batch`）
 - 实测：Subliminal `save_subtitles(video, [zho], single=False)` 在当前依赖版本下落盘为 `<视频主文件名>.zh.srt`（剧集与电影均同）

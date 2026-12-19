@@ -187,7 +187,7 @@ class ScoredClientMixin:
 
 
 class ProviderAdapter(ABC):
-    """字幕源适配器基类。所有方法同步；async_* 提供默认线程池包装。"""
+    """字幕源适配器基类。所有方法同步（由编排层在调用线程内直接执行）。"""
 
     name: str = "base"
     display_name: str = ""

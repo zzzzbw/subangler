@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from ...auth import require_user
-from ...config import get_config_store, normalize_provider_name, rate_limit_for
+from ...config import get_config_store, normalize_provider_name, normalize_rate_limit_value, rate_limit_for
 from ...doctor import probe_provider
 from ...core.quota import QuotaManager
 from ...providers.custom.factory import (
@@ -161,25 +161,10 @@ def update_provider(name: str, payload: ProviderUpdate) -> dict:
         priority.insert(max(0, min(payload.priority, len(priority))), name)
         store.set("providers.priority", list(dict.fromkeys(priority)), operator="ui")
     if payload.rate_limit is not None:
-        raw = payload.rate_limit
-        value: Any = raw
-        if isinstance(raw, bool):
-            raise HTTPException(status_code=400, detail="配额格式非法")
-        if isinstance(raw, dict):
-            count = raw.get("count", 0)
-            window = raw.get("window_seconds", 60)
-            if (isinstance(count, bool) or isinstance(window, bool)
-                    or not isinstance(count, (int, float)) or not isinstance(window, (int, float))
-                    or int(count) != count or int(window) != window
-                    or count < 0 or window < 1):
-                raise HTTPException(status_code=400, detail="配额格式非法：count 需 >=0，window_seconds 需 >=1")
-            value = {"count": int(count), "window_seconds": int(window)}
-        elif isinstance(raw, (int, float)):
-            if int(raw) != raw or raw < 0:
-                raise HTTPException(status_code=400, detail="配额上限不能为负数")
-            value = int(raw)
-        else:
-            raise HTTPException(status_code=400, detail="配额格式非法")
+        try:
+            value: Any = normalize_rate_limit_value(payload.rate_limit)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         limits = dict(store.get("providers.rate_limit") or {})
         # 显式存 0 表示不限速；不能移除条目，否则 ASSRT 会被默认配额兜底回 20。
         limits[name] = value

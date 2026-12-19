@@ -9,11 +9,19 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import delete, select
 
 from ...auth import require_user
-from ...core.models import CandidateRow, DecisionLog, MediaLibrary, Subtitle, Video
+from ...core.models import (
+    DEFAULT_SCAN_CRON,
+    DEFAULT_SCAN_DEPTH,
+    CandidateRow,
+    DecisionLog,
+    MediaLibrary,
+    Subtitle,
+    Video,
+)
 from ...worker.scheduler import parse_scan_cron
 from ...worker.tasks import TaskContext, enqueue_scan
 from ..deps import get_ctx
@@ -53,9 +61,9 @@ def _library_item(r: MediaLibrary) -> dict:
 class LibraryCreate(BaseModel):
     root_path: str
     name: str = ""
-    scan_cron: str = "0 3 * * *"
-    scan_depth: int = 3
-    exclude_patterns: list[str] = []
+    scan_cron: str = DEFAULT_SCAN_CRON
+    scan_depth: int = DEFAULT_SCAN_DEPTH
+    exclude_patterns: list[str] = Field(default_factory=list)
 
 
 class LibraryUpdate(BaseModel):

@@ -37,18 +37,8 @@ function detailText(data: unknown, fallback: string): string {
   return fallback
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  let resp: Response
-  try {
-    resp = await fetch(path, {
-      credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
-      ...init,
-    })
-  } catch (e) {
-    throw new ApiError(`网络错误: ${(e as Error).message}`, 0)
-  }
-
+// 统一解析响应：文本/JSON 兼容、401 跳登录（登录接口保留后端文案）、非 2xx 抛 ApiError。
+async function readResponse<T>(resp: Response, path: string): Promise<T> {
   const text = await resp.text()
   let data: unknown = null
   if (text) {
@@ -71,6 +61,22 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return data as T
 }
 
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  // multipart 上传不设置 Content-Type，由浏览器自动生成 boundary。
+  const isForm = typeof FormData !== 'undefined' && init?.body instanceof FormData
+  let resp: Response
+  try {
+    resp = await fetch(path, {
+      credentials: 'same-origin',
+      ...init,
+      headers: { ...(isForm ? {} : { 'Content-Type': 'application/json' }), ...(init?.headers || {}) },
+    })
+  } catch (e) {
+    throw new ApiError(`网络错误: ${(e as Error).message}`, 0)
+  }
+  return readResponse<T>(resp, path)
+}
+
 export const api = {
   get: <T>(path: string) => request<T>(path),
   post: <T>(path: string, body?: unknown) =>
@@ -91,17 +97,8 @@ export const api = {
     })
   },
 
-  // multipart 上传：不设置 Content-Type，由浏览器自动生成 boundary。
-  upload: <T>(path: string, form: FormData) =>
-    fetch(path, { method: 'POST', credentials: 'same-origin', body: form })
-      .then(async (resp) => {
-        if (resp.status === 401) { location.href = '/login'; throw new ApiError('未登录', 401) }
-        const text = await resp.text()
-        let data: unknown = null
-        if (text) { try { data = JSON.parse(text) } catch { data = text } }
-        if (!resp.ok) throw new ApiError(detailText(data, resp.statusText), resp.status)
-        return data as T
-      }),
+  // multipart 上传：复用 request 的 401 与错误处理（FormData 自动跳过 JSON Content-Type）。
+  upload: <T>(path: string, form: FormData) => request<T>(path, { method: 'POST', body: form }),
 
   // SSE：cookie 自动随同源请求发送，订阅任务进度。
   streamJob(

@@ -1,15 +1,16 @@
 # 变更记录
 
-本文件按 `docs/修复任务书-2026-11-29.md` 的任务编号记录本轮巡检修复。
-任务分组：P0 安全与冒烟（T01–T03）、P1 配置与硬编码（T04–T09）、P1 缺陷修复（T10–T15）、
-P2 去重与清理（T16–T23）、P3 文档同步。
+按版本倒序记录功能、配置与修复变更；历史任务书与巡检报告见 `docs/archive/`。
+（下列条目中保留的测试数字为当时时点快照。）
 
-## Unreleased（NAS-TOOLS 对接）
+## 0.2.0 - 2026-12-17
+
+### NAS-TOOLS 2.9.1 对接（M1 + M2）
 
 - 新增 NAS-TOOLS 2.9.1（ChineseSubFinder 兼容接口）对接：`POST /api/v1/add-job`（Bearer Key，独立于会话 Cookie；业务失败也返回 200 + JSON message），路径规范化 + `path_map` 最长前缀映射 + 最长库根匹配 + 库规则排除判定；新任务类型 `csf_add_job`（查库 → 缺失则单文件扫描新增 `ingest_single_video` → 已有中文字幕/已有下载任务则跳过 → 复用同一 job_id 下载）；三层去重避免重复消耗配额；设置页「外部对接」分组 + 对接说明卡片 + 3 个 `compat.*` 配置项；任务中心新增类型与 step 文案。M1 范围：其余 CSF 接口 404/405、蓝光原盘直接拒绝、被拒请求只写应用日志（`bridge_request` 表/最近对接请求/按 IP 限速/任务优先级属 M2/M3 不做）。测试 339 → 366。
 - **M2 可观测性**：新增 `bridge_request` 表，记录**所有** add-job 请求（含被拒的）——时间、原始/映射后路径、结果、message、关联任务；仅保留最近 200 条。设置页「外部对接」新增「最近对接请求」列表（最近 20 条，15 秒自动刷新 + 手动刷新，中文结果标签），后端 `GET /api/compat/requests`（会话 Cookie 鉴权，区别于 Bearer 的 add-job）。修复路径分隔符导致的重复入库（桥接路径入库前统一 `os.path.normpath`）。测试 366 → 375。
 
-## Unreleased（配额等待重试）
+### 配额等待重试
 
 - 自建源（ASSRT / SubDL / Zimuku）配额用尽不再等价熔断：本地滑动窗口判定或上游限流信号（`QuotaExceeded`）让源进入 `WAITING`，写 `provider_health.wait_until`，到点自动恢复；配额事件不计失败数，熔断仅处理真实故障。原生源行为不变。
 - 等待超限返回 `quota_pending`（视频状态不变、不标异常、不自动续跑），任务 `PARTIAL` + `error_code=QUOTA_PENDING`；两次上限为单次 600 秒、同视频同源 2 次。等待期间在达标候选内降级到其他可用源。
@@ -26,7 +27,7 @@ P2 去重与清理（T16–T23）、P3 文档同步。
 - **任务失败口径修复（任务 #39 排查）**：任务汇总的 `failed` 计数现在包含 `no_candidate` 与 `below_threshold`。此前整批 0 成功但全部无候选时 `failed=0`、`quota_pending=0`，任务被误判为 `SUCCESS`；现在按 `FAILED`（有成功则 `PARTIAL`）处理，摘要显示真实失败数。视频状态回写与 `quota_pending` 不计失败语义不变。测试增至 250 个。
 - **任务详情展开变形修复**：展开多个剧集后，`episode-list` 的 flex 子卡片默认被压缩，导致展开内容重叠、折叠项被压成细条；改为 `flex: 0 0 auto` 并给标题/路径加 `min-width:0` 省略号，列表改为正常滚动，卡片保持自然高度。
 
-### 增量扫描（S01–S17）
+### 增量扫描
 
 - **指纹与增量**：`video` 加 `mtime_ns / file_size / refine_ver`，`media_library` 加 `last_scan_at / last_scan_json`；一次遍历 + 文件级指纹比对，未变更视频直接复用元数据，跳过 refine。874 部视频的全量重扫从约 15 分钟降到秒级（实测 refine 约 0.5–1.1 秒/部）。`REFINE_VERSION` 升级只重解析、不触发自动下载。
 - **两种手动入口**：媒体库卡片「立即扫描」（增量）与「全量扫描」（二次确认：说明会清空「字幕异常」、存储未挂载会全库失联、不触发自动下载）；扫描入队去重（同库 PENDING/RUNNING 复用），全量被去重时提示已有任务的模式。卡片显示上次扫描摘要。
@@ -38,13 +39,15 @@ P2 去重与清理（T16–T23）、P3 文档同步。
 - **状态规则**：文件被重新解析才重置；文件未变仅「脱离失联」「字幕记录变化」两种例外改状态，其余保留 `needs_attention`。全量扫描会清空所有「字幕异常」。
 - 测试从 250 增至 338 个（方案 §11 测试矩阵逐行覆盖，含验收复核后补的两个用例）。S17 真实库验证已在 2026-12-06 由用户确认通过。
 
-## P0 · 安全与冒烟
+### 首轮巡检整改（T01–T30）
+
+#### P0 · 安全与冒烟
 
 - **T01** 界面验证脚本 `web/ui_verify.mjs` 改为从 `UI_VERIFY_PASSWORD` / `UI_VERIFY_USERNAME` 读取凭证，不再硬编码密码；`web/package.json` 声明 `playwright-core` 依赖。
 - **T02** 健康检查鉴权改为精确放行 `/api/health`，带 `?probe_providers=` 探测参数时强制鉴权，修复前缀放行漏洞。
 - **T03** `.env.example` 与 `scripts/verify_m0.sh` 的管理员用户名变量名修正为 `ADMIN_USERNAME`（与 T05 同一提交）。
 
-## P1 · 配置与硬编码
+#### P1 · 配置与硬编码
 
 - **T04** 清理无效配置键（`general.download_concurrency`、`general.search_mode`、`security.allow_registration`、`notify.webhook_url`、`output.naming`）并加入 `_RETIRED_KEYS` 自动清理；`general.log_level` 与 `providers.timeout_seconds` 真正被消费。
 - **T05** 移除未生效的 `PUID` / `PGID` 配置，镜像固定 UID/GID 1000；同步修正 doctor 数据库不可写时的提示文案。
@@ -53,7 +56,7 @@ P2 去重与清理（T16–T23）、P3 文档同步。
 - **T08** 删除任务列表加载失败时回退请求 `/api/jobs/1..120` 的死分支。
 - **T09** 新增 `GET /api/videos/stats`（全库统计）与 `GET /api/videos/options`（剧集下拉），前端不再拉全量视频；移除旧 `limit` 参数。
 
-## P1 · 缺陷修复
+#### P1 · 缺陷修复
 
 - **T10** 上传与安装字幕保留真实扩展名（`.srt/.ass/.ssa/.vtt/.sub/.smi`），统一 `SUBTITLE_EXTENSIONS` 白名单。
 - **T11** 下载记账统一由编排层在落盘成功后处理，自建源不再内部重复记账。
@@ -62,7 +65,7 @@ P2 去重与清理（T16–T23）、P3 文档同步。
 - **T14** 统一"测试字幕源"入口到 `doctor.probe_provider()`，手动测试不再累计熔断计数；删除重复的健康端点 `/api/jobs/providers/health`。
 - **T15** 修正登录返回真实用户 ID、启动时清理过期会话、`zimuku` 异常分支、依赖声明（`beautifulsoup4`，移除未用的 `alembic` / `pydantic-settings`）。
 
-## P2 · 去重与清理
+#### P2 · 去重与清理
 
 - **T16** 新增 `core/db.py` 统一 SQLite 引擎与 PRAGMA、统一 UTC 时间函数；Provider 客户端样板提成 `ScoredClientMixin`，合并视频查询/多集取首集工具。
 - **T17** 前端去重 10 项（各单独提交）：`baseName`、`ToastPush`、合并 `langLabel`、`useUrlQuery`、`Pager`、`PageHead`、`useRevealSecret` + `api.testCredential`、删除前端 `credentialTestMap`、`CheckList` + `LibraryFormFields`、导出 `isAbnormal`。
@@ -74,7 +77,7 @@ P2 去重与清理（T16–T23）、P3 文档同步。
 - **T22** 补 `scheduler.py` 测试（cron 解析 + 到点触发，注入时钟）；`scan_library` payload 拼接统一为 `json.dumps`。
 - **T23** 修复验收脚本：`verify_m1.py` 媒体目录改读 `VERIFY_MEDIA_DIR`（未设置跳过）、删除废弃键与过时参数；`verify_m3.py` 删除无效环境变量。
 
-## P3 · 文档同步
+#### P3 · 文档同步
 
 - 设计方案：配置表按实际消费更新、`/api/videos/stats` 与 `/options` 入表、删除无效端点与幻影状态描述、step 词表对齐。
 - README：更新测试数、`verify_m1.py` 用法、界面验证脚本说明。

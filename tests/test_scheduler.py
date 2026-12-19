@@ -24,39 +24,10 @@ def _fixed_now(year=2026, month=11, day=29, hour=3, minute=0):
 
 
 @pytest.mark.parametrize("cron,expected", [
-    ("0 3 * * *", (3, 0)),
-    ("30 21 * * *", (21, 30)),
-    ("5 0 * * *", (0, 5)),
-    ("59 23 * * *", (23, 59)),
-])
-def test_cron_hhmm_valid(cron, expected):
-    assert ScanScheduler._cron_hhmm(cron) == expected
-
-
-@pytest.mark.parametrize("cron", [
-    "",                 # 空
-    "0 3 * *",          # 段数不足
-    "0 3 * * * *",      # 段数过多
-    "x 3 * * *",        # 分钟非数字
-    "0 x * * *",        # 小时非数字
-    "60 3 * * *",       # 分钟越界
-    "0 24 * * *",       # 小时越界
-])
-def test_cron_hhmm_invalid(cron):
-    assert ScanScheduler._cron_hhmm(cron) is None
-
-
-@pytest.mark.parametrize("cron", [
-    "0 3 * * MON",   # MON 是每周，_cron_hhmm 只接受 daily
-    "0 3 * * SUN",
-])
-def test_cron_hhmm_rejects_weekly(cron):
-    assert ScanScheduler._cron_hhmm(cron) is None
-
-
-@pytest.mark.parametrize("cron,expected", [
     ("0 3 * * *", ("daily", 3, 0, None)),
     ("30 21 * * *", ("daily", 21, 30, None)),
+    ("5 0 * * *", ("daily", 0, 5, None)),
+    ("59 23 * * *", ("daily", 23, 59, None)),
     ("0 3 * * MON", ("weekly", 3, 0, 0)),
     ("0 3 * * SUN", ("weekly", 3, 0, 6)),
     ("0 3 * * 5", ("weekly", 3, 0, 5)),
@@ -68,8 +39,10 @@ def test_parse_scan_cron_valid(cron, expected):
 
 
 @pytest.mark.parametrize("cron", [
+    "", "0 3 * *", "0 3 * * * *", "x 3 * * *", "0 x * * *",
+    "60 3 * * *", "0 24 * * *",
     "*/2 * * * *", "abc", "0 25 * * *", "0 3 * * BAD",
-    "0 3 1 * *", "0 3 * 1 *", "0 3 * * 7", "5 3 * * * *",
+    "0 3 1 * *", "0 3 * 1 *", "0 3 * * 7",
 ])
 def test_parse_scan_cron_invalid(cron):
     assert parse_scan_cron(cron) is None

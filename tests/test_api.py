@@ -16,10 +16,6 @@ def _isolated_api_env(isolated_env):
     yield
 
 
-def test_test_flaresolverr_requires_login(client):
-    assert client.post("/api/config/test-flaresolverr", json={"url": "http://x:8191"}).status_code == 401
-
-
 def test_test_flaresolverr_returns_probe_result(client, monkeypatch):
     import subangler.api.routes.config as cfg_routes
 
@@ -36,16 +32,23 @@ def test_health_is_public(client):
     assert "checks" in resp.json()
 
 
-def test_health_full_requires_login(client):
-    assert client.get("/api/health/full").status_code == 401
-
-
-def test_health_probe_true_requires_login(client):
-    assert client.get("/api/health", params={"probe_providers": "true"}).status_code == 401
-
-
-def test_health_probe_1_requires_login(client):
-    assert client.get("/api/health", params={"probe_providers": "1"}).status_code == 401
+@pytest.mark.parametrize("method,path,params,json", [
+    ("get", "/api/health/full", None, None),
+    ("get", "/api/health", {"probe_providers": "true"}, None),
+    ("get", "/api/health", {"probe_providers": "1"}, None),
+    ("get", "/api/config", None, None),
+    ("patch", "/api/config", None, {"values": {}}),
+    ("post", "/api/config/test-flaresolverr", None, {"url": "http://x:8191"}),
+    ("post", "/api/config/reveal", None, {"key": "credentials.assrt_token"}),
+])
+def test_login_required_endpoints(client, method, path, params, json):
+    """未登录访问受保护端点统一 401（与请求方式/参数无关）。"""
+    kwargs: dict = {}
+    if params is not None:
+        kwargs["params"] = params
+    if json is not None:
+        kwargs["json"] = json
+    assert getattr(client, method)(path, **kwargs).status_code == 401
 
 
 def test_health_full_after_login(client, monkeypatch):
@@ -57,11 +60,6 @@ def test_health_full_after_login(client, monkeypatch):
     resp = client.get("/api/health/full")
     assert resp.status_code == 200
     assert resp.json()["ok"] is True
-
-
-def test_config_requires_login(client):
-    assert client.get("/api/config").status_code == 401
-    assert client.patch("/api/config", json={"values": {}}).status_code == 401
 
 
 def test_settings_hidden_keys_not_in_list(client):
@@ -109,11 +107,6 @@ def test_secret_masked_via_api(client):
     item = next(i for i in resp.json()["items"] if i["key"] == "credentials.assrt_token")
     assert "secret-token-xyz" not in str(item["value"])
     assert item["masked"] is True
-
-
-def test_reveal_secret_requires_login(client):
-    resp = client.post("/api/config/reveal", json={"key": "credentials.assrt_token"})
-    assert resp.status_code == 401
 
 
 def test_reveal_secret_returns_plaintext(client):

@@ -15,7 +15,7 @@ import httpx
 from subangler.auth import AuthManager, set_auth_manager
 from subangler.config import ConfigStore, reset_config_store
 from subangler.core.models import CandidateRow, MediaLibrary, Video
-from subangler.worker.tasks import make_engine
+from subangler.core.db import make_engine
 from sqlalchemy.orm import sessionmaker
 
 BASE = "http://127.0.0.1:8793"

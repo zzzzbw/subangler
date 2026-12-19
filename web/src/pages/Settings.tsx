@@ -381,6 +381,7 @@ const AUDIT_KEY_LABELS: Record<string, string> = {
   'providers.quota_wait_enabled': '配额等待开关',
   'providers.quota_wait_max_seconds': '单次等待上限（秒）',
   'providers.quota_wait_max_retries': '同视频同源等待次数上限',
+  // 历史键：已由 _RETIRED_KEYS 清理，仅用于给旧审计记录显示中文名。
   'providers.language_order': '旧版中文字幕源顺序（已废弃）',
   'general.log_level': '日志级别',
   'library.auto_download_after_scan': '扫描后自动下载',

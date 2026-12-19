@@ -25,7 +25,7 @@ from babelfish import Language
 from subliminal.subtitle import Subtitle
 from subliminal.video import Video
 
-from ..config import RateLimit, normalize_provider_name, rate_limit_for
+from ..config import DEFAULTS, RateLimit, normalize_provider_name, rate_limit_for
 from .provider_base import Candidate, DownloadedSubtitle, ProviderAdapter, ProviderError, QuotaExceeded
 from .quota import QuotaManager
 from .subliminal_adapter import (
@@ -62,19 +62,20 @@ class DownloadOutcome:
 
 @dataclass
 class OrchestratorConfig:
+    # 默认值与配置中心 DEFAULTS 单源对齐，避免两边漂移。
     # 系统固定为单中文；测试可直接构造其他语言做算法验证，但生产路径始终为 ["zh"]。
     languages: list[str] = field(default_factory=lambda: ["zh"])
-    min_score: int = 60
+    min_score: int = DEFAULTS["providers.min_score"].default
     providers: list[str] = field(default_factory=list)
     # 选片策略：score=评分优先（取最高分）；order=排序优先（按 provider_order 顺序取首个达标候选）
-    selection_mode: str = "score"
+    selection_mode: str = DEFAULTS["providers.selection_mode"].default
     provider_order: list[str] = field(default_factory=list)  # 字幕源页面拖拽顺序（providers.priority）
-    skip_existing: bool = True
+    skip_existing: bool = DEFAULTS["output.skip_existing"].default
     single_file: bool = False
     rate_limits: dict[str, Any] = field(default_factory=dict)
-    quota_wait_enabled: bool = True
-    quota_wait_max_seconds: int = 600
-    quota_wait_max_retries: int = 2
+    quota_wait_enabled: bool = DEFAULTS["providers.quota_wait_enabled"].default
+    quota_wait_max_seconds: int = DEFAULTS["providers.quota_wait_max_seconds"].default
+    quota_wait_max_retries: int = DEFAULTS["providers.quota_wait_max_retries"].default
 
 
 @dataclass
